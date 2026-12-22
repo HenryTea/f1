@@ -1,0 +1,473 @@
+import type {
+  Constructor,
+  Driver,
+  QualifyingResult,
+  Race,
+  RaceResult,
+  Standing,
+} from "@/lib/f1-sync";
+
+type JsonObject = Record<string, unknown>;
+type Fetcher = typeof fetch;
+type Waiter = (milliseconds: number) => Promise<void>;
+
+export type F1ApiSeasonData = {
+  schedule: Race[];
+  results: Race[];
+  qualifyingResults: Array<{ round: string; results: QualifyingResult[] }>;
+  driverStandings: Standing[];
+  constructorStandings: Standing[];
+  drivers: Driver[];
+  constructors: Constructor[];
+};
+
+export class ProviderHttpError extends Error {
+  constructor(
+    message: string,
+    readonly provider: string,
+    readonly status: number | null,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = "ProviderHttpError";
+  }
+}
+
+function isObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function object(value: unknown, context: string): JsonObject {
+  if (!isObject(value)) {
+    throw new Error(`Unexpected ${context} response from f1api.dev.`);
+  }
+  return value;
+}
+
+function optionalText(value: unknown): string | null {
+  return typeof value === "string" || typeof value === "number"
+    ? String(value)
+    : null;
+}
+
+function requiredText(
+  record: JsonObject,
+  keys: string[],
+  context: string,
+): string {
+  for (const key of keys) {
+    const value = optionalText(record[key]);
+    if (value) return value;
+  }
+  throw new Error(`f1api.dev ${context} is missing ${keys[0]}.`);
+}
+
+function optionalObject(value: unknown): JsonObject | null {
+  return isObject(value) ? value : null;
+}
+
+function isoDate(value: string | null): string | null {
+  if (!value) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value);
+  return match ? `${match[3]}-${match[2]}-${match[1]}` : null;
+}
+
+function parseDriver(value: unknown): Driver {
+  const item = object(value, "driver");
+  return {
+    driverId: requiredText(item, ["driverId"], "driver"),
+    permanentNumber: optionalText(item.permanentNumber ?? item.number),
+    code: optionalText(item.code ?? item.shortName),
+    givenName: requiredText(item, ["givenName", "name"], "driver"),
+    familyName: requiredText(item, ["familyName", "surname"], "driver"),
+    dateOfBirth: isoDate(optionalText(item.dateOfBirth ?? item.birthday)),
+    nationality: optionalText(item.nationality),
+    url: optionalText(item.url),
+    imageUrl: optionalText(item.image),
+  };
+}
+
+function parseConstructor(value: unknown, fallbackId?: unknown): Constructor {
+  const item = object(value, "team");
+  return {
+    constructorId: requiredText(
+      { ...item, constructorId: item.constructorId ?? item.teamId ?? fallbackId },
+      ["constructorId"],
+      "team",
+    ),
+    name: requiredText(item, ["name", "teamName"], "team"),
+    nationality: optionalText(
+      item.nationality ?? item.teamNationality ?? item.country,
+    ),
+    url: optionalText(item.url),
+  };
+}
+
+function parseCircuit(value: unknown): Race["circuit"] {
+  const item = object(value, "circuit");
+  const circuitId = requiredText(item, ["circuitId"], "circuit");
+  return {
+    circuitId,
+    name: optionalText(item.circuitName) ?? circuitId.replace(/_/g, " "),
+    locality: optionalText(item.locality ?? item.city),
+    country: optionalText(item.country),
+    latitude: null,
+    longitude: null,
+    url: optionalText(item.url),
+  };
+}
+
+function parseScheduleRace(value: unknown): Race {
+  const item = object(value, "race");
+  const round = requiredText(item, ["round"], "race");
+  const circuit = parseCircuit(item.circuit);
+  const schedule = optionalObject(item.schedule);
+  const raceDate = schedule ? optionalObject(schedule.race) : null;
+  const sprint = schedule ? optionalObject(schedule.sprintRace) : null;
+  const country = circuit.country;
+
+  return {
+    round,
+    name:
+      optionalText(item.raceName) ??
+      (country ? `${country} Grand Prix` : `Round ${round}`),
+    url: optionalText(item.url),
+    date: raceDate ? optionalText(raceDate.date) : null,
+    time: raceDate ? optionalText(raceDate.time) : null,
+    sprint:
+      sprint && optionalText(sprint.date)
+        ? {
+            date: optionalText(sprint.date),
+            time: optionalText(sprint.time),
+          }
+        : null,
+    circuit,
+    results: [],
+  };
+}
+
+function parseRaceResults(value: unknown): Race {
+  const item = object(value, "race results");
+  const resultValues = item.results;
+  if (!Array.isArray(resultValues)) {
+    throw new Error("Unexpected race results response from f1api.dev.");
+  }
+
+  const circuit = parseCircuit(item.circuit);
+  return {
+    round: requiredText(item, ["round"], "race results"),
+    name:
+      optionalText(item.raceName) ??
+      (circuit.country ? `${circuit.country} Grand Prix` : `Round ${String(item.round)}`),
+    url: optionalText(item.url),
+    date: optionalText(item.date),
+    time: optionalText(item.time),
+    sprint: null,
+    circuit,
+    results: resultValues.map(parseRaceResult),
+  };
+}
+
+function parseRaceResult(value: unknown): RaceResult {
+  const item = object(value, "race result");
+  const driver = object(item.driver, "driver");
+  const team = object(item.team, "team");
+  const retired = item.retired;
+  return {
+    driver: parseDriver({ ...driver, driverId: item.driverId ?? driver.driverId }),
+    constructor: parseConstructor(
+      { ...team, teamId: item.teamId ?? team.teamId },
+      item.teamId,
+    ),
+    position: optionalText(item.position),
+    positionText: optionalText(item.position),
+    points: optionalText(item.points),
+    grid: optionalText(item.gridPosition),
+    laps: optionalText(item.laps ?? item.lapsCompleted),
+    status:
+      retired === true
+        ? "Retired"
+        : retired === false
+          ? "Finished"
+          : optionalText(item.status),
+    fastestLap: null,
+  };
+}
+
+function parseLapTime(value: unknown): number | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const parts = value.split(":");
+  const seconds = Number(parts.pop());
+  const minutes = parts.length ? Number(parts.pop()) : 0;
+  if (!Number.isFinite(seconds) || !Number.isFinite(minutes)) return null;
+  return minutes * 60 + seconds;
+}
+
+function parseQualifyingResults(value: unknown): QualifyingResult[] {
+  const race = object(value, "qualifying results");
+  if (!Array.isArray(race.results)) {
+    throw new Error("Unexpected qualifying response from f1api.dev.");
+  }
+
+  const ranked = race.results.map((value) => {
+    const item = object(value, "qualifying result");
+    const driver = object(item.driver, "driver");
+    const team = object(item.team, "team");
+    return {
+      driver: parseDriver({
+        ...driver,
+        driverId: item.driverId ?? driver.driverId,
+      }),
+      constructor: parseConstructor(
+        { ...team, teamId: item.teamId ?? team.teamId },
+        item.teamId,
+      ),
+      lapTime:
+        parseLapTime(item.q3) ??
+        parseLapTime(item.q2) ??
+        parseLapTime(item.q1),
+      gridPosition:       Number(optionalText(item.gridPosition)) || Number.MAX_SAFE_INTEGER,
+    };
+  });
+
+  ranked.sort(
+    (left, right) =>
+      (left.lapTime ?? Number.MAX_SAFE_INTEGER) -
+        (right.lapTime ?? Number.MAX_SAFE_INTEGER) ||
+      left.gridPosition - right.gridPosition,
+  );
+
+  return ranked.map((item, index) => ({
+    driver: item.driver,
+    constructor: item.constructor,
+    position: String(index + 1),
+  }));
+}
+
+function parseDriverStandings(payload: unknown): Standing[] {
+  const root = object(payload, "driver standings");
+  if (!Array.isArray(root.drivers_championship)) {
+    throw new Error("Unexpected driver standings response from f1api.dev.");
+  }
+  return root.drivers_championship.map((value) => {
+    const item = object(value, "driver standing");
+    const driver = object(item.driver, "driver");
+    const team = parseConstructor(item.team, item.teamId);
+    return {
+      position: optionalText(item.position),
+      positionText: optionalText(item.position),
+      points: optionalText(item.points),
+      wins: optionalText(item.wins),
+      driver: parseDriver({ ...driver, driverId: item.driverId ?? driver.driverId }),
+      constructor: undefined,
+      constructors: [team],
+    };
+  });
+}
+
+function parseConstructorStandings(payload: unknown): Standing[] {
+  const root = object(payload, "constructor standings");
+  if (!Array.isArray(root.constructors_championship)) {
+    throw new Error("Unexpected constructor standings response from f1api.dev.");
+  }
+  return root.constructors_championship.map((value) => {
+    const item = object(value, "constructor standing");
+    return {
+      position: optionalText(item.position),
+      positionText: optionalText(item.position),
+      points: optionalText(item.points),
+      wins: optionalText(item.wins),
+      constructor: parseConstructor(item.team, item.teamId),
+      constructors: [],
+    };
+  });
+}
+
+function parseDrivers(payload: unknown): Driver[] {
+  const root = object(payload, "drivers");
+  if (!Array.isArray(root.drivers)) {
+    throw new Error("Unexpected drivers response from f1api.dev.");
+  }
+  return root.drivers.map(parseDriver);
+}
+
+function parseConstructors(payload: unknown): Constructor[] {
+  const root = object(payload, "teams");
+  if (!Array.isArray(root.teams)) {
+    throw new Error("Unexpected teams response from f1api.dev.");
+  }
+  return root.teams.map((value) => parseConstructor(value));
+}
+
+function parsePayloadRace(value: unknown): JsonObject {
+  const root = object(value, "race data");
+  const race = root.races;
+  if (Array.isArray(race)) {
+    if (!race.length) throw new Error("f1api.dev returned no race data.");
+    return object(race[0], "race data");
+  }
+  return object(race, "race data");
+}
+
+async function fetchJson(
+  url: string,
+  fetcher: Fetcher,
+  provider = "f1api.dev",
+  headers: HeadersInit = { Accept: "application/json" },
+): Promise<unknown> {
+  let response: Response;
+  try {
+    response = await fetcher(url, {
+      cache: "no-store",
+      headers,
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    const detail =
+      error instanceof Error && error.name === "TimeoutError"
+        ? "request timed out"
+        : "could not be reached";
+    throw new ProviderHttpError(`${provider} ${detail}.`, provider, null, {
+      cause: error,
+    });
+  }
+
+  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+  if (!response.ok) {
+    throw new ProviderHttpError(
+      `${provider} returned HTTP ${response.status}${response.status === 403 ? " (possible Cloudflare challenge)" : ""}.`,
+      provider,
+      response.status,
+    );
+  }
+  if (!contentType.includes("application/json")) {
+    throw new ProviderHttpError(
+      `${provider} returned ${contentType || "an unknown content type"} instead of JSON.`,
+      provider,
+      response.status,
+    );
+  }
+  try {
+    return await response.json();
+  } catch (error) {
+    throw new ProviderHttpError(
+      `${provider} returned invalid JSON.`,
+      provider,
+      response.status,
+      { cause: error },
+    );
+  }
+}
+
+async function optionalRacePayload(
+  url: string,
+  fetcher: Fetcher,
+): Promise<unknown | null> {
+  try {
+    const payload = await fetchJson(url, fetcher);
+    if (isObject(payload) && (payload.races === null || payload.races === undefined)) {
+      return null;
+    }
+    if (isObject(payload) && Array.isArray(payload.races) && !payload.races.length) {
+      return null;
+    }
+    return payload;
+  } catch (error) {
+    if (error instanceof ProviderHttpError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+export async function fetchJolpicaPayloads(
+  year: string,
+  fetcher: Fetcher = fetch,
+  waiter: Waiter = (milliseconds) =>
+    new Promise((resolve) => setTimeout(resolve, milliseconds)),
+) {
+  const base = `https://api.jolpi.ca/ergast/f1/${year}`;
+  const endpoints = [
+    `${base}.json?limit=1000`,
+    `${base}/results.json?limit=1000`,
+    `${base}/qualifying.json?limit=1000`,
+    `${base}/driverStandings.json?limit=1000`,
+    `${base}/constructorStandings.json?limit=1000`,
+  ];
+  const payloads: unknown[] = [];
+
+  for (const [index, url] of endpoints.entries()) {
+    if (index > 0) await waiter(500);
+    payloads.push(
+      await fetchJson(url, fetcher, "Jolpica", {
+        Accept: "application/json",
+        "User-Agent":
+          "F1AnalyticsDashboard/1.0 (+https://github.com/HenryTea)",
+      }),
+    );
+  }
+
+  return payloads;
+}
+
+export async function fetchF1ApiSeason(
+  year: string,
+  fetcher: Fetcher = fetch,
+): Promise<F1ApiSeasonData> {
+  const base = `https://f1api.dev/api/${year}`;
+  const [
+    schedulePayload,
+    driversPayload,
+    constructorsPayload,
+    driverStandingsPayload,
+    constructorStandingsPayload,
+  ] = await Promise.all([
+      fetchJson(`${base}?limit=100`, fetcher),
+      fetchJson(`${base}/drivers?limit=100`, fetcher),
+      fetchJson(`${base}/teams?limit=100`, fetcher),
+      fetchJson(`${base}/drivers-championship?limit=100`, fetcher),
+      fetchJson(`${base}/constructors-championship?limit=100`, fetcher),
+    ]);
+
+  const scheduleRoot = object(schedulePayload, "season schedule");
+  if (!Array.isArray(scheduleRoot.races)) {
+    throw new Error("Unexpected season schedule response from f1api.dev.");
+  }
+  const schedule = scheduleRoot.races.map(parseScheduleRace);
+  if (!schedule.length) {
+    throw new Error(`f1api.dev returned no schedule data for ${year}.`);
+  }
+
+  const results: Race[] = [];
+  const qualifyingResults: Array<{
+    round: string;
+    results: QualifyingResult[];
+  }> = [];
+  for (const race of schedule) {
+    const raceUrl = `${base}/${encodeURIComponent(race.round)}/race?limit=100`;
+    const qualifyingUrl = `${base}/${encodeURIComponent(race.round)}/qualy?limit=100`;
+    const racePayload = await optionalRacePayload(raceUrl, fetcher);
+    if (racePayload !== null) {
+      results.push(parseRaceResults(parsePayloadRace(racePayload)));
+    }
+    const qualifyingPayload = await optionalRacePayload(qualifyingUrl, fetcher);
+    if (qualifyingPayload !== null) {
+      const qualifyingRace = parsePayloadRace(qualifyingPayload);
+      qualifyingResults.push({
+        round: String(qualifyingRace.round ?? race.round),
+        results: parseQualifyingResults(qualifyingRace),
+      });
+    }
+  }
+
+  return {
+    schedule,
+    results,
+    qualifyingResults,
+    driverStandings: parseDriverStandings(driverStandingsPayload),
+    constructorStandings: parseConstructorStandings(
+      constructorStandingsPayload,
+    ),
+    drivers: parseDrivers(driversPayload),
+    constructors: parseConstructors(constructorsPayload),
+  };
+}

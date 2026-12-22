@@ -1,0 +1,24 @@
+import { AnalyticsPage } from "@/components/dashboard/analytics-page";
+import { DriversGrid } from "@/components/dashboard/drivers-grid";
+import { getDriverAnalytics } from "@/lib/analytics-data";
+import { resolveSeason, type SeasonSearchParams } from "@/lib/season-page";
+
+export default async function DriversPage({
+  searchParams,
+}: {
+  searchParams: SeasonSearchParams;
+}) {
+  const season = await resolveSeason(searchParams);
+  const data = await getDriverAnalytics(season);
+  return (
+    <AnalyticsPage
+      data={data}
+      emptyMessage="Driver profiles and championship points are not available yet."
+      season={season}
+      subtitle="The current grid, team affiliations, and championship form."
+      title="Drivers"
+    >
+      <DriversGrid drivers={data.rows} />
+    </AnalyticsPage>
+  );
+}

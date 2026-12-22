@@ -1,0 +1,81 @@
+{
+  "teams": [
+    {
+      "constructorId": "mclaren",
+      "teamPrincipal": "Andrea Stella",
+      "base": "Woking, United Kingdom",
+      "powerUnit": "Mercedes",
+      "chassis": "MCL40"
+    },
+    {
+      "constructorId": "red_bull",
+      "teamPrincipal": "Laurent Mekies",
+      "base": "Milton Keynes, United Kingdom",
+      "powerUnit": "Red Bull Ford Powertrains",
+      "chassis": "RB22"
+    },
+    {
+      "constructorId": "ferrari",
+      "teamPrincipal": "Fred Vasseur",
+      "base": "Maranello, Italy",
+      "powerUnit": "Ferrari",
+      "chassis": "SF-26"
+    },
+    {
+      "constructorId": "mercedes",
+      "teamPrincipal": "Toto Wolff",
+      "base": "Brackley, United Kingdom",
+      "powerUnit": "Mercedes",
+      "chassis": "W17"
+    },
+    {
+      "constructorId": "aston_martin",
+      "teamPrincipal": "Adrian Newey",
+      "base": "Silverstone, United Kingdom",
+      "powerUnit": "Honda",
+      "chassis": "AMR26"
+    },
+    {
+      "constructorId": "alpine",
+      "teamPrincipal": "Flavio Briatore / Steve Nielsen",
+      "base": "Enstone, United Kingdom",
+      "powerUnit": "Mercedes",
+      "chassis": "A526"
+    },
+    {
+      "constructorId": "williams",
+      "teamPrincipal": "James Vowles",
+      "base": "Grove, United Kingdom",
+      "powerUnit": "Mercedes",
+      "chassis": "FW48"
+    },
+    {
+      "constructorId": "rb",
+      "teamPrincipal": "Alan Permane",
+      "base": "Faenza, Italy",
+      "powerUnit": "Red Bull Ford Powertrains",
+      "chassis": "VCARB03"
+    },
+    {
+      "constructorId": "audi",
+      "teamPrincipal": "Mattia Binotto",
+      "base": "Hinwil, Switzerland",
+      "powerUnit": "Audi",
+      "chassis": "R26"
+    },
+    {
+      "constructorId": "haas",
+      "teamPrincipal": "Ayao Komatsu",
+      "base": "Kannapolis, United States",
+      "powerUnit": "Ferrari",
+      "chassis": "VF-26"
+    },
+    {
+      "constructorId": "cadillac",
+      "teamPrincipal": "Marcin Budkowski",
+      "base": "Indianapolis, United States",
+      "powerUnit": "Ferrari",
+      "chassis": "MAC-26"
+    }
+  ]
+}

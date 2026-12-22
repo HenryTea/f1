@@ -1,0 +1,209 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  fetchF1ApiSeason,
+  fetchJolpicaPayloads,
+  ProviderHttpError,
+} from "./f1-provider";
+
+function jolpicaPayload() {
+  return {
+    MRData: {
+      RaceTable: { Races: [] },
+    },
+  };
+}
+
+function jsonResponse(payload: unknown, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8" },
+  });
+}
+
+test("Jolpica requests are sequential, delayed, and identify the client", async () => {
+  const urls: string[] = [];
+  const delays: number[] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    urls.push(String(input));
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("accept"), "application/json");
+    assert.equal(
+      headers.get("user-agent"),
+      "F1AnalyticsDashboard/1.0 (+https://github.com/HenryTea)",
+    );
+    return jsonResponse(jolpicaPayload());
+  };
+
+  const payloads = await fetchJolpicaPayloads(
+    "2024",
+    fetcher,
+    async (milliseconds) => {
+      delays.push(milliseconds);
+    },
+  );
+
+  assert.equal(payloads.length, 5);
+  assert.equal(urls.length, 5);
+  assert.deepEqual(delays, [500, 500, 500, 500]);
+  assert.match(urls[0], /\/2024\.json\?limit=1000$/);
+  assert.match(urls[2], /\/2024\/qualifying\.json\?limit=1000$/);
+});
+
+test("Jolpica HTML challenge responses fail before JSON parsing", async () => {
+  let parsed = false;
+  const fetcher: typeof fetch = async () => {
+    const response = new Response("<html>blocked</html>", {
+      status: 403,
+      headers: { "content-type": "text/html" },
+    });
+    Object.defineProperty(response, "json", {
+      value: async () => {
+        parsed = true;
+        throw new Error("Unexpected JSON parse");
+      },
+    });
+    return response;
+  };
+
+  await assert.rejects(
+    () =>
+      fetchJolpicaPayloads("2024", fetcher, async () => {}),
+    (error: unknown) =>
+      error instanceof ProviderHttpError &&
+      error.provider === "Jolpica" &&
+      error.status === 403 &&
+      /HTTP 403/.test(error.message),
+  );
+  assert.equal(parsed, false);
+});
+
+test("f1api.dev maps race, qualifying, and championship payloads", async () => {
+  const driver = {
+    driverId: "driver_one",
+    name: "Ava",
+    surname: "Racer",
+    nationality: "British",
+    birthday: "02/01/2000",
+    number: 7,
+    shortName: "RAC",
+    url: "https://example.test/driver",
+    image: "https://example.test/driver.png",
+  };
+  const team = {
+    teamId: "team_one",
+    teamName: "Example GP",
+    nationality: "British",
+    url: "https://example.test/team",
+  };
+  const race = {
+    round: 1,
+    raceName: "Example Grand Prix",
+    url: "https://example.test/race",
+    schedule: {
+      race: { date: "2024-03-02", time: "15:00:00Z" },
+      sprintRace: { date: null, time: null },
+    },
+    circuit: {
+      circuitId: "example",
+      circuitName: "Example Circuit",
+      country: "United Kingdom",
+      city: "Silverstone",
+    },
+  };
+  const responses = new Map<string, unknown>([
+    ["https://f1api.dev/api/2024?limit=100", { races: [race] }],
+    ["https://f1api.dev/api/2024/drivers?limit=100", { drivers: [driver] }],
+    ["https://f1api.dev/api/2024/teams?limit=100", { teams: [team] }],
+    [
+      "https://f1api.dev/api/2024/drivers-championship?limit=100",
+      {
+        drivers_championship: [
+          {
+            position: 1,
+            points: 25,
+            wins: 1,
+            driverId: "driver_one",
+            teamId: "team_one",
+            driver: {
+              name: "Ava",
+              surname: "Racer",
+              nationality: "British",
+              birthday: "02/01/2000",
+              number: 7,
+              shortName: "RAC",
+              url: "https://example.test/driver",
+            },
+            team,
+          },
+        ],
+      },
+    ],
+    [
+      "https://f1api.dev/api/2024/constructors-championship?limit=100",
+      {
+        constructors_championship: [
+          { position: 1, points: 25, wins: 1, teamId: "team_one", team },
+        ],
+      },
+    ],
+    [
+      "https://f1api.dev/api/2024/1/race?limit=100",
+      {
+        races: {
+          ...race,
+          results: [
+            {
+              driverId: "driver_one",
+              teamId: "team_one",
+              position: 1,
+              gridPosition: 1,
+              points: 25,
+              retired: false,
+              driver,
+              team,
+            },
+          ],
+        },
+      },
+    ],
+    [
+      "https://f1api.dev/api/2024/1/qualy?limit=100",
+      {
+        races: {
+          ...race,
+          results: [
+            {
+              driverId: "driver_one",
+              teamId: "team_one",
+              q1: "1:30.000",
+              q2: "1:29.500",
+              q3: "1:29.000",
+              gridPosition: 1,
+              driver,
+              team,
+            },
+          ],
+        },
+      },
+    ],
+  ]);
+  const fetcher: typeof fetch = async (input) => {
+    const url = String(input);
+    const payload = responses.get(url);
+    return payload === undefined
+      ? new Response("Not Found", { status: 404 })
+      : jsonResponse(payload);
+  };
+
+  const data = await fetchF1ApiSeason("2024", fetcher);
+
+  assert.equal(data.schedule[0].circuit.circuitId, "example");
+  assert.equal(data.results[0].results[0].driver.driverId, "driver_one");
+  assert.equal(data.results[0].results[0].status, "Finished");
+  assert.equal(data.qualifyingResults[0].results[0].position, "1");
+  assert.equal(data.driverStandings[0].driver?.driverId, "driver_one");
+  assert.equal(data.driverStandings[0].points, "25");
+  assert.equal(data.constructorStandings[0].constructor?.constructorId, "team_one");
+  assert.equal(data.drivers[0].dateOfBirth, "2000-01-02");
+});

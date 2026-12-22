@@ -1,0 +1,28 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  background: #080a0d;
+  color: #f4f4f5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background:
+    radial-gradient(ellipse at 72% -18%, rgba(45, 48, 57, 0.18), transparent 44%),
+    #080a0d;
+  color: #f4f4f5;
+  font-family: Arial, "Segoe UI", sans-serif;
+}
+
+::selection {
+  background: rgba(225, 6, 0, 0.4);
+  color: white;
+}
