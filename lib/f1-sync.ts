@@ -85,6 +85,7 @@ export type Race = {
   sprint: { date: string | null; time: string | null } | null;
   circuit: Circuit;
   results: RaceResult[];
+  sprintResults?: RaceResult[];
 };
 
 export type Standing = {
@@ -233,8 +234,12 @@ function parseRace(value: unknown): Race {
   const item = object(value, "race");
   const sprint = optionalObject(item.Sprint);
   const resultValues = item.Results;
+  const sprintResultValues = item.SprintResults;
   if (resultValues !== undefined && !Array.isArray(resultValues)) {
     throw new Error("Unexpected race results response from Jolpica.");
+  }
+  if (sprintResultValues !== undefined && !Array.isArray(sprintResultValues)) {
+    throw new Error("Unexpected sprint results response from Jolpica.");
   }
 
   return {
@@ -251,6 +256,9 @@ function parseRace(value: unknown): Race {
       : null,
     circuit: parseCircuit(item.Circuit),
     results: Array.isArray(resultValues) ? resultValues.map(parseResult) : [],
+    sprintResults: Array.isArray(sprintResultValues)
+      ? sprintResultValues.map(parseResult)
+      : [],
   };
 }
 
@@ -262,6 +270,16 @@ function parseRaceList(payload: unknown, context: string): Race[] {
     throw new Error(`Unexpected ${context} response from Jolpica.`);
   }
   return raceTable.Races.map(parseRace);
+}
+
+function parseSprintList(payload: unknown): Array<{
+  round: string;
+  results: RaceResult[];
+}> {
+  return parseRaceList(payload, "sprint results").map((race) => ({
+    round: race.round,
+    results: race.sprintResults ?? [],
+  }));
 }
 
 function parseQualifyingList(payload: unknown): Array<{
@@ -524,6 +542,9 @@ function createTeamRows(input: SyncInput) {
       ...input.results.flatMap((race) =>
         race.results.map((result) => result.constructor),
       ),
+      ...input.results.flatMap((race) =>
+        (race.sprintResults ?? []).map((result) => result.constructor),
+      ),
       ...input.qualifyingResults.flatMap((race) =>
         race.results.map((result) => result.constructor),
       ),
@@ -559,6 +580,9 @@ function createDriverRows(input: SyncInput) {
     [
       ...input.results.flatMap((race) =>
         race.results.map((result) => result.driver),
+      ),
+      ...input.results.flatMap((race) =>
+        (race.sprintResults ?? []).map((result) => result.driver),
       ),
       ...input.qualifyingResults.flatMap((race) =>
         race.results.map((result) => result.driver),
@@ -753,6 +777,22 @@ function createQualifyingResultRows(input: SyncInput) {
   );
 }
 
+function createSprintResultRows(input: SyncInput) {
+  return input.results.flatMap((race) =>
+    (race.sprintResults ?? []).map((result) => [
+      Number(input.year) * 100 + Number(race.round),
+      result.driver.driverId,
+      result.constructor.constructorId,
+      positiveInteger(result.position),
+      result.positionText,
+      decimal(result.points),
+      positiveInteger(result.grid),
+      positiveInteger(result.laps),
+      result.status,
+    ]),
+  );
+}
+
 function createDriverStandingRows(input: SyncInput) {
   return input.driverStandings.flatMap((standing) =>
     standing.driver
@@ -816,6 +856,7 @@ async function persistSeason(input: SyncInput): Promise<number> {
   const raceSessionRows = createRaceSessionRows(input);
   const resultRows = createResultRows(input);
   const qualifyingResultRows = createQualifyingResultRows(input);
+  const sprintResultRows = createSprintResultRows(input);
   const driverStandingRows = createDriverStandingRows(input);
   const constructorStandingRows = createConstructorStandingRows(input);
 
@@ -961,6 +1002,31 @@ async function persistSeason(input: SyncInput): Promise<number> {
       ["race_id", "driver_id", "constructor_id", "position_number"],
       qualifyingResultRows,
       ["constructor_id", "position_number"],
+    );
+    await upsert(
+      connection,
+      "sprint_results",
+      [
+        "race_id",
+        "driver_id",
+        "constructor_id",
+        "position_number",
+        "position_text",
+        "points",
+        "grid_position",
+        "laps_completed",
+        "status",
+      ],
+      sprintResultRows,
+      [
+        "constructor_id",
+        "position_number",
+        "position_text",
+        "points",
+        "grid_position",
+        "laps_completed",
+        "status",
+      ],
     );
     await upsert(
       connection,
@@ -1155,7 +1221,14 @@ export async function syncSeason(year: string) {
           );
         },
       );
-      const [schedulePayload, resultsPayload, qualifyingPayload, driverPayload, constructorPayload] =
+      const [
+        schedulePayload,
+        resultsPayload,
+        qualifyingPayload,
+        driverPayload,
+        constructorPayload,
+        sprintPayload,
+      ] =
         jolpicaPayloads;
       data.schedule = parseRaceList(schedulePayload, "schedule");
       if (!data.schedule.length) {
@@ -1204,6 +1277,20 @@ export async function syncSeason(year: string) {
         (payload) => parseStandings(payload, "Constructor"),
         [],
       );
+      const sprintResults = parseEndpoint(
+        sprintPayload,
+        "sprint results",
+        parseSprintList,
+        [],
+      );
+      const sprintResultsByRound = new Map(
+        sprintResults.map((round) => [round.round, round.results]),
+      );
+      data.results = data.results.map((race) => ({
+        ...race,
+        sprintResults:
+          sprintResultsByRound.get(race.round) ?? race.sprintResults ?? [],
+      }));
     } catch (jolpicaError) {
       const jolpicaMessage =
         jolpicaError instanceof Error

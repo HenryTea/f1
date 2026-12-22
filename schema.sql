@@ -125,6 +125,26 @@ CREATE TABLE IF NOT EXISTS qualifying_results (
     FOREIGN KEY (constructor_id) REFERENCES teams (constructor_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS sprint_results (
+  race_id BIGINT UNSIGNED NOT NULL,
+  driver_id VARCHAR(100) NOT NULL,
+  constructor_id VARCHAR(100) NOT NULL,
+  position_number SMALLINT UNSIGNED NULL,
+  position_text VARCHAR(24) NULL,
+  points DECIMAL(7, 2) NOT NULL DEFAULT 0,
+  grid_position SMALLINT UNSIGNED NULL,
+  laps_completed SMALLINT UNSIGNED NULL,
+  status VARCHAR(64) NULL,
+  PRIMARY KEY (race_id, driver_id),
+  KEY idx_sprint_driver_race (driver_id, race_id),
+  CONSTRAINT fk_sprint_race
+    FOREIGN KEY (race_id) REFERENCES races (race_id) ON DELETE CASCADE,
+  CONSTRAINT fk_sprint_driver
+    FOREIGN KEY (driver_id) REFERENCES drivers (driver_id),
+  CONSTRAINT fk_sprint_team
+    FOREIGN KEY (constructor_id) REFERENCES teams (constructor_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS driver_standings (
   season_year SMALLINT UNSIGNED NOT NULL,
   driver_id VARCHAR(100) NOT NULL,

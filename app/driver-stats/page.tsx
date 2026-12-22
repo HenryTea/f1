@@ -14,10 +14,16 @@ export default async function DriverStatsPage({
 }: {
   searchParams: SeasonSearchParams;
 }) {
-  const season = await resolveSeason(searchParams);
-  const [drivers, raceResults] = await Promise.all([
+  const params = await searchParams;
+  const season = await resolveSeason(Promise.resolve(params));
+  const selectedDriverId =
+    typeof params.driver === "string" ? params.driver : params.driver?.[0];
+  const [drivers, raceResults, previousResults] = await Promise.all([
     getDriverAnalytics(season),
     getAnalyticsRaceResults(season),
+    Number(season) > 2023
+      ? getAnalyticsRaceResults(String(Number(season) - 1))
+      : Promise.resolve({ status: "empty" as const, rows: [] }),
   ]);
   const data = combineSeasonLoads(drivers, raceResults);
   return (
@@ -30,7 +36,10 @@ export default async function DriverStatsPage({
     >
       <DriverStatsExplorer
         drivers={drivers.rows}
+        initialDriverId={selectedDriverId ?? null}
+        previousResults={previousResults.rows}
         raceResults={raceResults.rows}
+        season={season}
       />
     </AnalyticsPage>
   );

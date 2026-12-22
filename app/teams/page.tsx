@@ -1,6 +1,6 @@
 import { AnalyticsPage } from "@/components/dashboard/analytics-page";
 import { TeamsGrid } from "@/components/dashboard/teams-grid";
-import { getTeamAnalytics } from "@/lib/analytics-data";
+import { getDriverAnalytics, getTeamAnalytics } from "@/lib/analytics-data";
 import { resolveSeason, type SeasonSearchParams } from "@/lib/season-page";
 
 export const dynamic = "force-dynamic";
@@ -11,7 +11,10 @@ export default async function TeamsPage({
   searchParams: SeasonSearchParams;
 }) {
   const season = await resolveSeason(searchParams);
-  const data = await getTeamAnalytics(season);
+  const [data, drivers] = await Promise.all([
+    getTeamAnalytics(season),
+    getDriverAnalytics(season),
+  ]);
   return (
     <AnalyticsPage
       data={data}
@@ -20,7 +23,7 @@ export default async function TeamsPage({
       subtitle="Constructor profiles, technical details, and championship points."
       title="Teams"
     >
-      <TeamsGrid teams={data.rows} />
+      <TeamsGrid drivers={drivers.rows} teams={data.rows} />
     </AnalyticsPage>
   );
 }

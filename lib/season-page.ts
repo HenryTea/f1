@@ -3,6 +3,7 @@ import { getLatestSeasonWithData } from "@/lib/season-data";
 
 export type SeasonSearchParams = Promise<{
   season?: string | string[];
+  driver?: string | string[];
 }>;
 
 export async function resolveSeason(searchParams: SeasonSearchParams) {
