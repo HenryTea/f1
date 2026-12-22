@@ -434,30 +434,54 @@ export async function fetchJolpicaPayloads(
 ) {
   const base = `https://api.jolpi.ca/ergast/f1/${year}`;
   const endpoints = [
-    `${base}.json?limit=1000`,
-    `${base}/results.json?limit=1000`,
-    `${base}/qualifying.json?limit=1000`,
-    `${base}/driverStandings.json?limit=1000`,
-    `${base}/constructorStandings.json?limit=1000`,
+    `${base}.json`,
+    `${base}/results.json`,
+    `${base}/qualifying.json`,
+    `${base}/driverStandings.json`,
+    `${base}/constructorStandings.json`,
+    `${base}/sprint.json`,
   ];
   const payloads: unknown[] = [];
+  let hasRequested = false;
 
-  for (const [index, url] of endpoints.entries()) {
-    if (index > 0) await waiter(500);
+  const fetchPage = async (url: string) => {
+    if (hasRequested) await waiter(500);
+    hasRequested = true;
+    return withProviderRetries(
+      "Jolpica",
+      () =>
+        fetchJson(url, fetcher, "Jolpica", {
+          Accept: "application/json",
+          "User-Agent":
+            "F1AnalyticsDashboard/1.0 (+https://github.com/HenryTea)",
+        }),
+      waiter,
+    );
+  };
+
+  for (const endpoint of endpoints) {
     try {
-      payloads.push(
-        await withProviderRetries(
-          "Jolpica",
-          () =>
-            fetchJson(url, fetcher, "Jolpica", {
-              Accept: "application/json",
-              "User-Agent":
-                "F1AnalyticsDashboard/1.0 (+https://github.com/HenryTea)",
-            }),
-          waiter,
-        ),
-      );
+      const pages: unknown[] = [];
+      let offset = 0;
+      let total: number | null = null;
+
+      do {
+        const url = new URL(endpoint);
+        url.searchParams.set("limit", "100");
+        url.searchParams.set("offset", String(offset));
+        const page = await fetchPage(url.toString());
+        pages.push(page);
+
+        const root = optionalObject(page);
+        const mrData = root ? optionalObject(root.MRData) : null;
+        const reportedTotal = mrData ? Number(mrData.total) : Number.NaN;
+        total = Number.isFinite(reportedTotal) ? reportedTotal : null;
+        offset += 100;
+      } while (total !== null && offset < total);
+
+      payloads.push(mergeJolpicaRacePages(pages));
     } catch (error) {
+      const url = `${endpoint}?limit=100&offset=0`;
       if (!onEndpointError) throw error;
       onEndpointError(url, error);
       payloads.push(null);
@@ -465,6 +489,63 @@ export async function fetchJolpicaPayloads(
   }
 
   return payloads;
+}
+
+function mergeJolpicaRacePages(pages: unknown[]): unknown {
+  const first = pages[0];
+  const root = optionalObject(first);
+  const firstMrData = root ? optionalObject(root.MRData) : null;
+  const firstRaceTable = firstMrData
+    ? optionalObject(firstMrData.RaceTable)
+    : null;
+  if (!first || !firstMrData || !firstRaceTable) return first;
+
+  const racesByRound = new Map<string, JsonObject>();
+  for (const page of pages) {
+    const pageRoot = optionalObject(page);
+    const mrData = pageRoot ? optionalObject(pageRoot.MRData) : null;
+    const raceTable = mrData ? optionalObject(mrData.RaceTable) : null;
+    if (!raceTable || !Array.isArray(raceTable.Races)) continue;
+
+    for (const value of raceTable.Races) {
+      const race = optionalObject(value);
+      const round = race ? optionalText(race.round) : null;
+      if (!race || !round) continue;
+      const existing = racesByRound.get(round);
+      if (!existing) {
+        racesByRound.set(round, { ...race });
+        continue;
+      }
+
+      const merged = { ...existing, ...race };
+      for (const resultKey of [
+        "Results",
+        "QualifyingResults",
+        "SprintResults",
+      ]) {
+        const existingResults = existing[resultKey];
+        const pageResults = race[resultKey];
+        if (Array.isArray(existingResults) || Array.isArray(pageResults)) {
+          merged[resultKey] = [
+            ...(Array.isArray(existingResults) ? existingResults : []),
+            ...(Array.isArray(pageResults) ? pageResults : []),
+          ];
+        }
+      }
+      racesByRound.set(round, merged);
+    }
+  }
+
+  return {
+    ...root,
+    MRData: {
+      ...firstMrData,
+      RaceTable: {
+        ...firstRaceTable,
+        Races: [...racesByRound.values()],
+      },
+    },
+  };
 }
 
 export async function fetchF1ApiSeason(

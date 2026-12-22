@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "fflate": "^0.8.4",
     "lucide-react": "^0.468.0",
     "mapbox-gl": "^3.37.1",
     "mysql2": "^3.12.0",
