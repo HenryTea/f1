@@ -5,6 +5,7 @@ import {
   fetchJolpicaPayloads,
   ProviderHttpError,
 } from "./f1-provider";
+import { getSeasonRaceStatus } from "./season-race-status";
 
 function jolpicaPayload() {
   return {
@@ -206,4 +207,52 @@ test("f1api.dev maps race, qualifying, and championship payloads", async () => {
   assert.equal(data.driverStandings[0].points, "25");
   assert.equal(data.constructorStandings[0].constructor?.constructorId, "team_one");
   assert.equal(data.drivers[0].dateOfBirth, "2000-01-02");
+});
+
+test("season status distinguishes missing past results from upcoming races", () => {
+  const now = Date.parse("2026-12-22T12:00:00Z");
+  const status = getSeasonRaceStatus(
+    [
+      { round: "1", date: "2026-03-01", hasResults: true },
+      { round: "2", date: "2026-03-08", hasResults: false },
+      { round: "3", date: "2027-03-07", hasResults: false },
+    ],
+    now,
+  );
+
+  assert.deepEqual(status.missingCompletedRounds, ["2"]);
+  assert.equal(status.completedCount, 1);
+  assert.equal(status.upcomingRace?.round, "3");
+  assert.deepEqual(
+    status.roundStatuses.map(({ status: raceStatus }) => raceStatus),
+    ["COMPLETED", "RESULTS PENDING", "NEXT"],
+  );
+  assert.equal(status.seasonComplete, false);
+});
+
+test("season status does not call a recently held race stale during the grace period", () => {
+  const status = getSeasonRaceStatus(
+    [{ round: "1", date: "2026-12-21", hasResults: false }],
+    Date.parse("2026-12-22T12:00:00Z"),
+  );
+
+  assert.deepEqual(status.missingCompletedRounds, []);
+  assert.equal(status.upcomingRace, null);
+  assert.equal(status.roundStatuses[0]?.status, "RESULTS PENDING");
+});
+
+test("season status labels later future rounds upcoming and completes synced rounds", () => {
+  const status = getSeasonRaceStatus(
+    [
+      { round: "3", date: "2026-08-01", hasResults: false },
+      { round: "1", date: "2026-07-01", hasResults: true },
+      { round: "2", date: "2026-07-15", hasResults: false },
+    ],
+    Date.parse("2026-07-20T12:00:00Z"),
+  );
+
+  assert.deepEqual(
+    status.roundStatuses.map(({ status: raceStatus }) => raceStatus),
+    ["COMPLETED", "RESULTS PENDING", "NEXT"],
+  );
 });

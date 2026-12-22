@@ -24,6 +24,7 @@ import { getSupportedSeasons, seasonHref } from "@/lib/season.mjs";
 type DashboardShellProps = {
   children: ReactNode;
   dataLabel?: string;
+  fullBleed?: boolean;
   lastSyncedAgeSeconds?: number | null;
   pageTitle?: string;
   season: string;
@@ -62,6 +63,7 @@ function formatSyncAge(ageSeconds: number) {
 export function DashboardShell({
   children,
   dataLabel = "Preview data",
+  fullBleed = false,
   lastSyncedAgeSeconds = null,
   pageTitle = "Home",
   season,
@@ -254,7 +256,13 @@ export function DashboardShell({
             </label>
           </div>
         </header>
-        <main className="mx-auto w-full max-w-[1600px] px-4 pb-10 pt-7 sm:px-7 sm:pt-9 lg:px-9">
+        <main
+          className={
+            fullBleed
+              ? "h-[calc(100vh-72px)] w-full overflow-hidden"
+              : "mx-auto w-full max-w-[1600px] px-4 pb-10 pt-7 sm:px-7 sm:pt-9 lg:px-9"
+          }
+        >
           {children}
         </main>
       </div>

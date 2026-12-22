@@ -8,6 +8,7 @@ import {
   fetchJolpicaPayloads,
   type F1ApiSeasonData,
 } from "@/lib/f1-provider";
+import { getSeasonRaceStatus } from "@/lib/season-race-status";
 import teamsMetadata from "@/public/data/teams-metadata.json";
 
 type JsonObject = Record<string, unknown>;
@@ -94,6 +95,16 @@ type OpenF1Driver = {
   teamColor: string | null;
   headshotUrl: string | null;
   number: string | null;
+};
+
+type OpenF1Session = {
+  sessionKey: string;
+  dateStart: string;
+  sessionName: string;
+  meetingName: string | null;
+  circuitShortName: string | null;
+  location: string | null;
+  countryName: string | null;
 };
 
 type TeamMetadata = {
@@ -323,6 +334,11 @@ function parseOpenF1Drivers(payload: unknown): OpenF1Driver[] {
 function parseOpenF1Sessions(payload: unknown): Array<{
   sessionKey: string;
   dateStart: string;
+  sessionName: string;
+  meetingName: string | null;
+  circuitShortName: string | null;
+  location: string | null;
+  countryName: string | null;
 }> {
   if (!Array.isArray(payload)) {
     throw new Error("Unexpected sessions response from OpenF1.");
@@ -330,7 +346,18 @@ function parseOpenF1Sessions(payload: unknown): Array<{
   return payload.filter(isObject).flatMap((item) => {
     const sessionKey = optionalText(item.session_key);
     const dateStart = optionalText(item.date_start);
-    return sessionKey && dateStart ? [{ sessionKey, dateStart }] : [];
+    const sessionName = optionalText(item.session_name);
+    return sessionKey && dateStart && sessionName
+      ? [{
+          sessionKey,
+          dateStart,
+          sessionName,
+          meetingName: optionalText(item.meeting_name),
+          circuitShortName: optionalText(item.circuit_short_name),
+          location: optionalText(item.location),
+          countryName: optionalText(item.country_name),
+        }]
+      : [];
   });
 }
 
@@ -390,14 +417,18 @@ async function fetchJson(url: string, source: "Jolpica" | "OpenF1"): Promise<unk
   }
 }
 
-async function fetchOpenF1Drivers(year: string): Promise<OpenF1Driver[]> {
+async function fetchOpenF1Sessions(year: string): Promise<OpenF1Session[]> {
   const sessionsUrl = new URL("https://api.openf1.org/v1/sessions");
   sessionsUrl.searchParams.set("year", year);
-  sessionsUrl.searchParams.set("session_type", "Race");
-  const sessions = parseOpenF1Sessions(await fetchJson(sessionsUrl.toString(), "OpenF1"));
+  return parseOpenF1Sessions(await fetchJson(sessionsUrl.toString(), "OpenF1"));
+}
+
+async function fetchOpenF1Drivers(
+  sessions: OpenF1Session[],
+): Promise<OpenF1Driver[]> {
   const latestSession = sessions.sort((a, b) =>
     b.dateStart.localeCompare(a.dateStart),
-  )[0];
+  ).find((session) => normalizeName(session.sessionName) === "race");
 
   if (!latestSession) return [];
   const driversUrl = new URL("https://api.openf1.org/v1/drivers");
@@ -453,6 +484,7 @@ type SyncInput = {
   fallbackConstructors: Constructor[];
   dataSource: "jolpica" | "f1api.dev";
   openF1Drivers: OpenF1Driver[];
+  openF1Sessions: OpenF1Session[];
   openF1Warning: string | null;
 };
 
@@ -566,6 +598,89 @@ function createRaceRows(input: SyncInput) {
   ]);
 }
 
+function sessionTypeFromName(name: string) {
+  const normalized = normalizeName(name);
+  if (normalized === "practice1" || normalized === "fp1") return "fp1";
+  if (normalized === "practice2" || normalized === "fp2") return "fp2";
+  if (normalized === "practice3" || normalized === "fp3") return "fp3";
+  if (normalized === "qualifying") return "qualifying";
+  if (normalized === "sprint") return "sprint";
+  if (normalized === "sprintqualifying" || normalized === "sprintshootout") {
+    return "sprint_qualifying";
+  }
+  if (normalized === "race") return "race";
+  return null;
+}
+
+function createRaceSessionRows(input: SyncInput) {
+  const byRaceAndType = new Map<string, unknown[]>();
+  const scheduledSessions = input.schedule.flatMap((race) => {
+    const raceId = Number(input.year) * 100 + Number(race.round);
+    const sessions: Array<[string, string | null, string | null]> = [
+      ["race", race.date, race.time],
+    ];
+    if (race.sprint) sessions.push(["sprint", race.sprint.date, race.sprint.time]);
+    return sessions.flatMap(([type, date, time]) => {
+      if (!date || !time) return [];
+      const timestamp = new Date(`${date}T${time.replace(/Z$/, "")}Z`);
+      if (!Number.isFinite(timestamp.getTime())) return [];
+      return [[raceId, type, timestamp.toISOString().slice(0, 19).replace("T", " "), "jolpica"]];
+    });
+  });
+
+  for (const session of input.openF1Sessions) {
+    const sessionType = sessionTypeFromName(session.sessionName);
+    if (!sessionType || !Number.isFinite(Date.parse(session.dateStart))) continue;
+    const matchingRace = input.schedule
+      .map((race) => {
+        const raceDate = race.date ? Date.parse(`${race.date}T00:00:00Z`) : NaN;
+        const sessionDate = Date.parse(session.dateStart);
+        if (!Number.isFinite(raceDate) || Math.abs(raceDate - sessionDate) > 8 * 86_400_000) {
+          return { race, score: -1 };
+        }
+        let score = 0;
+        if (
+          session.meetingName &&
+          normalizeName(session.meetingName) === normalizeName(race.name)
+        ) score += 5;
+        if (
+          session.circuitShortName &&
+          normalizeName(race.circuit.name).includes(normalizeName(session.circuitShortName))
+        ) score += 4;
+        if (
+          session.location &&
+          race.circuit.locality &&
+          normalizeName(session.location) === normalizeName(race.circuit.locality)
+        ) score += 3;
+        if (
+          session.countryName &&
+          race.circuit.country &&
+          normalizeName(session.countryName) === normalizeName(race.circuit.country)
+        ) score += 1;
+        score += Math.max(0, 1 - Math.abs(raceDate - sessionDate) / (8 * 86_400_000));
+        return { race, score };
+      })
+      .sort((left, right) => right.score - left.score)[0];
+
+    if (!matchingRace || matchingRace.score < 2) continue;
+    const raceId = Number(input.year) * 100 + Number(matchingRace.race.round);
+    const key = `${raceId}:${sessionType}`;
+    const timestamp = new Date(session.dateStart);
+    byRaceAndType.set(key, [
+      raceId,
+      sessionType,
+      timestamp.toISOString().slice(0, 19).replace("T", " "),
+      "openf1",
+    ]);
+  }
+
+  for (const row of scheduledSessions) {
+    const key = `${row[0]}:${row[1]}`;
+    if (!byRaceAndType.has(key)) byRaceAndType.set(key, row);
+  }
+  return [...byRaceAndType.values()];
+}
+
 function createCircuitRows(input: SyncInput) {
   return uniqueBy(
     input.schedule.map((race) => race.circuit),
@@ -672,6 +787,7 @@ async function persistSeason(input: SyncInput): Promise<number> {
   const driverRows = createDriverRows(input);
   const circuitRows = createCircuitRows(input);
   const raceRows = createRaceRows(input);
+  const raceSessionRows = createRaceSessionRows(input);
   const resultRows = createResultRows(input);
   const qualifyingResultRows = createQualifyingResultRows(input);
   const driverStandingRows = createDriverStandingRows(input);
@@ -772,6 +888,13 @@ async function persistSeason(input: SyncInput): Promise<number> {
         "sprint_date",
         "sprint_time",
       ],
+    );
+    await upsert(
+      connection,
+      "race_sessions",
+      ["race_id", "session_type", "session_at", "source"],
+      raceSessionRows,
+      ["session_at", "source"],
     );
     await upsert(
       connection,
@@ -883,14 +1006,31 @@ export async function syncSeason(year: string) {
 
   try {
     let dataSource: SyncInput["dataSource"] = sourceForLog;
-    let schedule: Race[];
-    let results: Race[];
-    let qualifyingResults: SyncInput["qualifyingResults"];
-    let driverStandings: Standing[];
-    let constructorStandings: Standing[];
+    let schedule: Race[] = [];
+    let results: Race[] = [];
+    let qualifyingResults: SyncInput["qualifyingResults"] = [];
+    let driverStandings: Standing[] = [];
+    let constructorStandings: Standing[] = [];
     let fallbackDrivers: Driver[] = [];
     let fallbackConstructors: Constructor[] = [];
     const providerWarnings: string[] = [];
+
+    const loadFallbackData = async (reason: string) => {
+      sourceForLog = "f1api.dev";
+      const fallback: F1ApiSeasonData = await fetchF1ApiSeason(year);
+      dataSource = "f1api.dev";
+      schedule = fallback.schedule;
+      results = fallback.results;
+      qualifyingResults = fallback.qualifyingResults;
+      driverStandings = fallback.driverStandings;
+      constructorStandings = fallback.constructorStandings;
+      fallbackDrivers = fallback.drivers;
+      fallbackConstructors = fallback.constructors;
+      providerWarnings.push(
+        `${reason} Synced season data from f1api.dev.`,
+        ...fallback.warnings,
+      );
+    };
 
     try {
       const jolpicaPayloads = await fetchJolpicaPayloads(
@@ -962,11 +1102,8 @@ export async function syncSeason(year: string) {
         `Jolpica season sync failed for ${year}; trying f1api.dev.`,
         jolpicaMessage,
       );
-      sourceForLog = "f1api.dev";
-
-      let fallback: F1ApiSeasonData;
       try {
-        fallback = await fetchF1ApiSeason(year);
+        await loadFallbackData(`Jolpica unavailable (${jolpicaMessage});`);
       } catch (fallbackError) {
         const fallbackMessage =
           fallbackError instanceof Error
@@ -977,24 +1114,74 @@ export async function syncSeason(year: string) {
           { cause: fallbackError },
         );
       }
-      dataSource = "f1api.dev";
-      schedule = fallback.schedule;
-      results = fallback.results;
-      qualifyingResults = fallback.qualifyingResults;
-      driverStandings = fallback.driverStandings;
-      constructorStandings = fallback.constructorStandings;
-      fallbackDrivers = fallback.drivers;
-      fallbackConstructors = fallback.constructors;
-      providerWarnings.push(
-        `Jolpica unavailable (${jolpicaMessage}); synced season data from f1api.dev.`,
-        ...fallback.warnings,
+    }
+
+    if (dataSource === "jolpica") {
+      const jolpicaCoverage = getSeasonRaceStatus(
+        schedule.map((race) => ({
+          round: race.round,
+          date: race.date,
+          hasResults: results.some(
+            (result) =>
+              result.round === race.round && result.results.length > 0,
+          ),
+        })),
       );
+
+      if (jolpicaCoverage.missingCompletedRounds.length) {
+        try {
+          const fallback = await fetchF1ApiSeason(year);
+          const fallbackResultRounds = new Set(
+            fallback.results
+              .filter((race) => race.results.length > 0)
+              .map((race) => race.round),
+          );
+          const fallbackCoverage = getSeasonRaceStatus(
+            schedule.map((race) => ({
+              round: race.round,
+              date: race.date,
+              hasResults: fallbackResultRounds.has(race.round),
+            })),
+          );
+
+          if (
+            fallbackCoverage.missingCompletedRounds.length <
+            jolpicaCoverage.missingCompletedRounds.length
+          ) {
+            dataSource = "f1api.dev";
+            schedule = fallback.schedule;
+            results = fallback.results;
+            qualifyingResults = fallback.qualifyingResults;
+            driverStandings = fallback.driverStandings;
+            constructorStandings = fallback.constructorStandings;
+            fallbackDrivers = fallback.drivers;
+            fallbackConstructors = fallback.constructors;
+            providerWarnings.push(
+              `Jolpica is missing results for completed rounds ${jolpicaCoverage.missingCompletedRounds.join(", ")}; using f1api.dev, which has better completed-race coverage.`,
+              ...fallback.warnings,
+            );
+          } else {
+            providerWarnings.push(
+              `Jolpica is missing results for completed rounds ${jolpicaCoverage.missingCompletedRounds.join(", ")}; f1api.dev did not provide better coverage.`,
+              ...fallback.warnings,
+            );
+          }
+        } catch (error) {
+          providerWarnings.push(
+            `Jolpica is missing results for completed rounds ${jolpicaCoverage.missingCompletedRounds.join(", ")}; f1api.dev fallback could not be checked: ${
+              error instanceof Error ? error.message : "unknown provider error"
+            }`,
+          );
+        }
+      }
     }
 
     let openF1Drivers: OpenF1Driver[] = [];
+    let openF1Sessions: OpenF1Session[] = [];
     let openF1Warning: string | null = null;
     try {
-      openF1Drivers = await fetchOpenF1Drivers(year);
+      openF1Sessions = await fetchOpenF1Sessions(year);
+      openF1Drivers = await fetchOpenF1Drivers(openF1Sessions);
       if (!openF1Drivers.length) {
         openF1Warning = `OpenF1 has no race driver metadata for ${year}; using fallback initials and colors.`;
       }
@@ -1016,6 +1203,7 @@ export async function syncSeason(year: string) {
       fallbackConstructors,
       dataSource,
       openF1Drivers,
+      openF1Sessions,
       openF1Warning,
     };
     const recordsSynced = await persistSeason(input);

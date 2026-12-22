@@ -44,17 +44,29 @@ export async function getLatestSyncAgeSeconds(): Promise<number | null> {
 }
 
 export type ScheduleRow = RowDataPacket & {
+  circuit_id: string;
   race_id: number;
   round_number: number;
   name: string;
   circuit_name: string;
   locality: string | null;
   country: string | null;
+  latitude: number | string | null;
+  longitude: number | string | null;
   race_date: string | null;
   race_time: string | null;
   sprint_date: string | null;
+  sprint_time: string | null;
   result_count: number;
   winner: string | null;
+  second_place: string | null;
+  third_place: string | null;
+};
+
+export type RaceSessionRow = RowDataPacket & {
+  race_id: number;
+  session_type: string;
+  session_at: string;
 };
 
 export type ResultRow = RowDataPacket & {
@@ -134,23 +146,47 @@ export function getScheduleRows(season: string) {
        r.race_id,
        r.round_number,
        r.name,
+       c.circuit_id,
        c.name AS circuit_name,
        c.locality,
        c.country,
+       c.latitude,
+       c.longitude,
        DATE_FORMAT(r.race_date, '%Y-%m-%d') AS race_date,
        TIME_FORMAT(r.race_time, '%H:%i') AS race_time,
        DATE_FORMAT(r.sprint_date, '%Y-%m-%d') AS sprint_date,
+       TIME_FORMAT(r.sprint_time, '%H:%i') AS sprint_time,
        COUNT(rr.driver_id) AS result_count,
        MAX(CASE WHEN rr.position_number = 1
-         THEN CONCAT(d.given_name, ' ', d.family_name) END) AS winner
+         THEN CONCAT(d.given_name, ' ', d.family_name) END) AS winner,
+       MAX(CASE WHEN rr.position_number = 2
+         THEN CONCAT(d.given_name, ' ', d.family_name) END) AS second_place,
+       MAX(CASE WHEN rr.position_number = 3
+         THEN CONCAT(d.given_name, ' ', d.family_name) END) AS third_place
      FROM races r
      JOIN circuits c ON c.circuit_id = r.circuit_id
      LEFT JOIN race_results rr ON rr.race_id = r.race_id
      LEFT JOIN drivers d ON d.driver_id = rr.driver_id
      WHERE r.season_year = ?
-     GROUP BY r.race_id, r.round_number, r.name, c.name, c.locality,
-       c.country, r.race_date, r.race_time, r.sprint_date
+     GROUP BY r.race_id, r.round_number, r.name, c.circuit_id, c.name,
+       c.locality, c.country, c.latitude, c.longitude, r.race_date,
+       r.race_time, r.sprint_date, r.sprint_time
      ORDER BY r.round_number`,
+    [Number(season)],
+  );
+}
+
+export function getRaceSessionRows(season: string) {
+  return loadRows<RaceSessionRow>(
+    "race weekend sessions",
+    `SELECT
+       rs.race_id,
+       rs.session_type,
+       DATE_FORMAT(rs.session_at, '%Y-%m-%d %H:%i:%s') AS session_at
+     FROM race_sessions rs
+     JOIN races r ON r.race_id = rs.race_id
+     WHERE r.season_year = ?
+     ORDER BY r.round_number, rs.session_at`,
     [Number(season)],
   );
 }

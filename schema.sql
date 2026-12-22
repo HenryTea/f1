@@ -42,6 +42,18 @@ CREATE TABLE IF NOT EXISTS races (
     FOREIGN KEY (circuit_id) REFERENCES circuits (circuit_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS race_sessions (
+  race_id BIGINT UNSIGNED NOT NULL,
+  session_type VARCHAR(32) NOT NULL,
+  session_at DATETIME NOT NULL COMMENT 'Stored in UTC',
+  source VARCHAR(32) NOT NULL DEFAULT 'openf1',
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (race_id, session_type),
+  KEY idx_race_sessions_time (session_at),
+  CONSTRAINT fk_race_sessions_race
+    FOREIGN KEY (race_id) REFERENCES races (race_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS teams (
   constructor_id VARCHAR(100) NOT NULL,
   name VARCHAR(160) NOT NULL,

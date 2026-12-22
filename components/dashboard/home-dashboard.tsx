@@ -14,6 +14,7 @@ import type {
   ScheduleRow,
   SeasonLoad,
 } from "@/lib/season-data";
+import { getSeasonRaceStatus } from "@/lib/season-race-status";
 import { seasonHref } from "@/lib/season.mjs";
 
 type HomeDashboardProps = {
@@ -180,14 +181,20 @@ export function HomeDashboard({
 }: HomeDashboardProps) {
   const races = schedule.rows;
   const completed = races.filter((race) => Number(race.result_count) > 0);
-  const seasonComplete = races.length > 0 && completed.length === races.length;
-  const upcoming =
-    races.find(
-      (race) =>
-        !Number(race.result_count) &&
-        race.race_date &&
-        race.race_date >= new Date().toISOString().slice(0, 10),
-    ) ?? races.find((race) => !Number(race.result_count));
+  const raceStatus = getSeasonRaceStatus(
+    races.map((race) => ({
+      round: String(race.round_number),
+      date: race.race_date,
+      hasResults: Number(race.result_count) > 0,
+    })),
+  );
+  const seasonComplete = raceStatus.seasonComplete;
+  const upcoming = raceStatus.upcomingRace
+    ? races.find(
+        (race) => String(race.round_number) === raceStatus.upcomingRace?.round,
+      )
+    : undefined;
+  const hasIncompleteResults = raceStatus.missingCompletedRounds.length > 0;
   const current = completed.at(-1);
   const driverLeader = drivers.rows[0];
   const constructorLeader = constructors.rows[0];
@@ -213,6 +220,17 @@ export function HomeDashboard({
         </div>
       </div>
 
+      {hasIncompleteResults && (
+        <p
+          className="rounded-lg border border-amber-400/15 bg-amber-400/[0.04] px-4 py-3 text-[11px] text-amber-200/80"
+          role="status"
+        >
+          Results are missing for past rounds{" "}
+          {raceStatus.missingCompletedRounds.join(", ")}. Season progress and
+          standings may be incomplete until the data is synced.
+        </p>
+      )}
+
       <section
         aria-label="Season highlights"
         className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
@@ -225,6 +243,8 @@ export function HomeDashboard({
               <p className="text-[9px] font-bold uppercase tracking-[0.18em] text-red-100/60">
                 {seasonComplete
                   ? "Season complete"
+                  : hasIncompleteResults && !upcoming
+                    ? "Results incomplete"
                   : upcoming
                     ? `Next race · round ${upcoming.round_number}`
                     : "Next race"}
@@ -235,6 +255,8 @@ export function HomeDashboard({
               <h2 className="text-[19px] font-semibold tracking-tight text-white">
                 {seasonComplete
                   ? "Season Completed / Off-Season"
+                  : hasIncompleteResults && !upcoming
+                    ? "Results data incomplete"
                   : upcoming?.name ?? "No upcoming race"}
               </h2>
               <p className="mt-1 flex items-center gap-1.5 text-[11px] text-red-100/65">
@@ -243,6 +265,8 @@ export function HomeDashboard({
                   ? `${upcoming.circuit_name} · ${upcoming.locality ?? upcoming.country ?? "Circuit"}`
                   : seasonComplete
                     ? "All scheduled rounds are complete"
+                    : hasIncompleteResults && !upcoming
+                      ? `No results for rounds ${raceStatus.missingCompletedRounds.join(", ")}`
                     : "Race calendar data unavailable"}
               </p>
             </div>
@@ -250,16 +274,25 @@ export function HomeDashboard({
               <div>
                 <p className="font-mono text-[20px] font-semibold leading-none text-white">
                   <LiveRaceCountdown
+                    dataIncomplete={hasIncompleteResults && !upcoming}
                     seasonComplete={seasonComplete}
                     targetDateTime={countdownTarget}
                   />
                 </p>
                 <p className="mt-1 text-[8px] uppercase tracking-[0.14em] text-red-100/55">
-                  {seasonComplete ? "season status" : "days : hrs : min : sec"}
+                  {seasonComplete
+                    ? "season status"
+                    : hasIncompleteResults && !upcoming
+                      ? "data status"
+                      : "days : hrs : min : sec"}
                 </p>
               </div>
               <span className="text-[9px] font-bold uppercase tracking-[0.16em] text-red-100/60">
-                {seasonComplete ? "Off-season" : formatDate(upcoming?.race_date ?? null)}
+                {seasonComplete
+                  ? "Off-season"
+                  : hasIncompleteResults && !upcoming
+                    ? "Incomplete"
+                    : formatDate(upcoming?.race_date ?? null)}
               </span>
             </div>
           </div>

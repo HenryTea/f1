@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 type LiveRaceCountdownProps = {
   targetDateTime: string | null;
   seasonComplete: boolean;
+  dataIncomplete?: boolean;
 };
 
 function formatCountdown(milliseconds: number) {
@@ -21,6 +22,7 @@ function formatCountdown(milliseconds: number) {
 export function LiveRaceCountdown({
   targetDateTime,
   seasonComplete,
+  dataIncomplete = false,
 }: LiveRaceCountdownProps) {
   const [now, setNow] = useState<number | null>(null);
 
@@ -32,6 +34,9 @@ export function LiveRaceCountdown({
 
   if (seasonComplete) {
     return <span>Season completed / Off-season</span>;
+  }
+  if (dataIncomplete) {
+    return <span>Results data incomplete</span>;
   }
   if (!targetDateTime) {
     return <span>Date to be confirmed</span>;
