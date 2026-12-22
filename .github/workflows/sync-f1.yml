@@ -1,22 +1,21 @@
-name: Sync F1 season data
+name: Daily F1 data sync
 
 on:
   schedule:
-    - cron: "0 */6 * * 6,0,1"
-    - cron: "0 4 * * 2-5"
+    - cron: "0 0 * * *"
   workflow_dispatch:
     inputs:
       season:
-        description: "Optional season to sync; leave blank to backfill 2023 through the current year"
-        required: false
+        description: "Sync current season, all supported seasons, or one season year"
+        required: true
         type: string
-        default: ""
+        default: "current"
 
 permissions:
   contents: read
 
 concurrency:
-  group: f1-season-sync
+  group: f1-daily-sync
   cancel-in-progress: false
 
 jobs:
@@ -27,6 +26,25 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      - name: Validate TiDB credentials
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          TIDB_HOST: ${{ secrets.TIDB_HOST }}
+          TIDB_USER: ${{ secrets.TIDB_USER }}
+          TIDB_PASSWORD: ${{ secrets.TIDB_PASSWORD }}
+          TIDB_DATABASE: ${{ secrets.TIDB_DATABASE }}
+        shell: bash
+        run: |
+          if [[ -z "$DATABASE_URL" ]] && {
+            [[ -z "$TIDB_HOST" ]] ||
+            [[ -z "$TIDB_USER" ]] ||
+            [[ -z "$TIDB_PASSWORD" ]] ||
+            [[ -z "$TIDB_DATABASE" ]]
+          }; then
+            echo "::error::Missing TiDB credentials. Configure DATABASE_URL or TIDB_HOST, TIDB_USER, TIDB_PASSWORD, and TIDB_DATABASE in GitHub Secrets."
+            exit 1
+          fi
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -36,41 +54,29 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Sync current season on schedule
-        if: github.event_name == 'schedule'
-        run: npm run sync -- --current
+      - name: Sync selected season
         env:
+          SYNC_SEASON: ${{ inputs.season || 'current' }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           TIDB_HOST: ${{ secrets.TIDB_HOST }}
           TIDB_PORT: ${{ secrets.TIDB_PORT }}
           TIDB_USER: ${{ secrets.TIDB_USER }}
           TIDB_PASSWORD: ${{ secrets.TIDB_PASSWORD }}
           TIDB_DATABASE: ${{ secrets.TIDB_DATABASE }}
-
-      - name: Backfill all supported seasons
-        if: github.event_name == 'workflow_dispatch' && inputs.season == ''
-        run: npm run sync -- --all
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          TIDB_HOST: ${{ secrets.TIDB_HOST }}
-          TIDB_PORT: ${{ secrets.TIDB_PORT }}
-          TIDB_USER: ${{ secrets.TIDB_USER }}
-          TIDB_PASSWORD: ${{ secrets.TIDB_PASSWORD }}
-          TIDB_DATABASE: ${{ secrets.TIDB_DATABASE }}
-
-      - name: Sync manually selected season
-        if: github.event_name == 'workflow_dispatch' && inputs.season != ''
-        env:
-          SYNC_SEASON: ${{ inputs.season }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          TIDB_HOST: ${{ secrets.TIDB_HOST }}
-          TIDB_PORT: ${{ secrets.TIDB_PORT }}
-          TIDB_USER: ${{ secrets.TIDB_USER }}
-          TIDB_PASSWORD: ${{ secrets.TIDB_PASSWORD }}
-          TIDB_DATABASE: ${{ secrets.TIDB_DATABASE }}
+        shell: bash
         run: |
-          if [[ ! "$SYNC_SEASON" =~ ^20[0-9]{2}$ ]]; then
-            echo "Season must be a four-digit year."
-            exit 1
-          fi
-          npm run sync -- --season="$SYNC_SEASON"
+          case "$SYNC_SEASON" in
+            current)
+              npm run sync -- --current
+              ;;
+            all)
+              npm run sync -- --all
+              ;;
+            20[0-9][0-9])
+              npm run sync -- --season="$SYNC_SEASON"
+              ;;
+            *)
+              echo "::error::Season must be current, all, or a year in the 2000s."
+              exit 1
+              ;;
+          esac

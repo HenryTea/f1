@@ -79,6 +79,52 @@ test("Jolpica HTML challenge responses fail before JSON parsing", async () => {
   assert.equal(parsed, false);
 });
 
+test("Jolpica retries transient failures at most twice", async () => {
+  let attempts = 0;
+  const delays: number[] = [];
+  const fetcher: typeof fetch = async () => {
+    attempts += 1;
+    return new Response("temporarily unavailable", { status: 503 });
+  };
+
+  await assert.rejects(
+    () =>
+      fetchJolpicaPayloads(
+        "2024",
+        fetcher,
+        async (milliseconds) => {
+          delays.push(milliseconds);
+        },
+      ),
+    /HTTP 503/,
+  );
+
+  assert.equal(attempts, 3);
+  assert.deepEqual(delays, [1_000, 2_000]);
+});
+
+test("Jolpica retries transient network errors", async () => {
+  let attempts = 0;
+  const delays: number[] = [];
+  const fetcher: typeof fetch = async () => {
+    attempts += 1;
+    if (attempts === 1) throw new TypeError("network reset");
+    return jsonResponse(jolpicaPayload());
+  };
+
+  const payloads = await fetchJolpicaPayloads(
+    "2024",
+    fetcher,
+    async (milliseconds) => {
+      delays.push(milliseconds);
+    },
+  );
+
+  assert.equal(payloads.length, 5);
+  assert.equal(attempts, 6);
+  assert.deepEqual(delays, [1_000, 500, 500, 500, 500]);
+});
+
 test("f1api.dev maps race, qualifying, and championship payloads", async () => {
   const driver = {
     driverId: "driver_one",
@@ -197,7 +243,7 @@ test("f1api.dev maps race, qualifying, and championship payloads", async () => {
       : jsonResponse(payload);
   };
 
-  const data = await fetchF1ApiSeason("2024", fetcher);
+  const data = await fetchF1ApiSeason("2024", fetcher, async () => {});
 
   assert.equal(data.schedule[0].circuit.circuitId, "example");
   assert.equal(data.results[0].results[0].driver.driverId, "driver_one");
@@ -207,6 +253,56 @@ test("f1api.dev maps race, qualifying, and championship payloads", async () => {
   assert.equal(data.driverStandings[0].points, "25");
   assert.equal(data.constructorStandings[0].constructor?.constructorId, "team_one");
   assert.equal(data.drivers[0].dateOfBirth, "2000-01-02");
+});
+
+test("f1api.dev requests are sequential and retry rate limits", async () => {
+  const urls: string[] = [];
+  const delays: number[] = [];
+  let driverAttempts = 0;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const fetcher: typeof fetch = async (input) => {
+    const url = String(input);
+    urls.push(url);
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await Promise.resolve();
+    inFlight -= 1;
+
+    if (url.endsWith("/2024?limit=100")) {
+      return jsonResponse({
+        races: [
+          {
+            round: 1,
+            schedule: { race: { date: "2024-03-02", time: "15:00:00Z" } },
+            circuit: { circuitId: "example", country: "Example" },
+          },
+        ],
+      });
+    }
+    if (url.endsWith("/drivers?limit=100") && driverAttempts++ === 0) {
+      return new Response("rate limited", {
+        status: 429,
+        headers: { "retry-after": "0" },
+      });
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+
+  await fetchF1ApiSeason(
+    "2024",
+    fetcher,
+    async (milliseconds) => {
+      delays.push(milliseconds);
+    },
+  );
+
+  assert.equal(maxInFlight, 1);
+  assert.equal(driverAttempts, 2);
+  assert.equal(urls[0], "https://f1api.dev/api/2024?limit=100");
+  assert.equal(urls[1], "https://f1api.dev/api/2024/drivers?limit=100");
+  assert.equal(urls[2], urls[1]);
+  assert.ok(delays.every((milliseconds) => milliseconds >= 1_000));
 });
 
 test("season status distinguishes missing past results from upcoming races", () => {

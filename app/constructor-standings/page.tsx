@@ -5,7 +5,7 @@ import {
 import { getConstructorStandingRows } from "@/lib/season-data";
 import { resolveSeason, type SeasonSearchParams } from "@/lib/season-page";
 
-export const revalidate = 300;
+export const dynamic = "force-dynamic";
 
 export default async function ConstructorStandingsPage({
   searchParams,

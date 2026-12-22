@@ -9,7 +9,7 @@ import type {
 
 type JsonObject = Record<string, unknown>;
 type Fetcher = typeof fetch;
-type Waiter = (milliseconds: number) => Promise<void>;
+export type ProviderWaiter = (milliseconds: number) => Promise<void>;
 
 export type F1ApiSeasonData = {
   schedule: Race[];
@@ -28,9 +28,53 @@ export class ProviderHttpError extends Error {
     readonly provider: string,
     readonly status: number | null,
     options?: ErrorOptions,
+    readonly retryAfter: string | null = null,
   ) {
     super(message, options);
     this.name = "ProviderHttpError";
+  }
+}
+
+const wait: ProviderWaiter = (milliseconds) =>
+  new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+function retryDelay(error: ProviderHttpError, attempt: number): number {
+  const retryAfterSeconds = Number(error.retryAfter);
+  const retryAfterDate = error.retryAfter
+    ? Date.parse(error.retryAfter)
+    : Number.NaN;
+  const retryAfterMs = Number.isFinite(retryAfterSeconds)
+    ? Math.max(0, retryAfterSeconds * 1_000)
+    : Number.isFinite(retryAfterDate)
+      ? Math.max(0, retryAfterDate - Date.now())
+      : 0;
+  const backoffMs = 1_000 * 2 ** attempt;
+  return Math.min(30_000, Math.max(retryAfterMs, backoffMs));
+}
+
+export async function withProviderRetries<T>(
+  provider: string,
+  request: () => Promise<T>,
+  waiter: ProviderWaiter = wait,
+): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await request();
+    } catch (error) {
+      const retryable =
+        error instanceof ProviderHttpError &&
+        (error.status === null ||
+          error.status === 408 ||
+          error.status === 425 ||
+          error.status === 429 ||
+          (error.status >= 500 && error.status <= 599));
+      if (!retryable || attempt >= 2) throw error;
+
+      console.warn(
+        `${provider} request failed; retrying (${attempt + 1}/2).`,
+      );
+      await waiter(retryDelay(error, attempt));
+    }
   }
 }
 
@@ -340,6 +384,8 @@ async function fetchJson(
       `${provider} returned HTTP ${response.status}${response.status === 403 ? " (possible Cloudflare challenge)" : ""}.`,
       provider,
       response.status,
+      undefined,
+      response.headers.get("retry-after"),
     );
   }
   if (!contentType.includes("application/json")) {
@@ -363,10 +409,10 @@ async function fetchJson(
 
 async function optionalRacePayload(
   url: string,
-  fetcher: Fetcher,
+  fetchRequest: (url: string) => Promise<unknown>,
 ): Promise<unknown | null> {
   try {
-    const payload = await fetchJson(url, fetcher);
+    const payload = await fetchRequest(url);
     if (isObject(payload) && (payload.races === null || payload.races === undefined)) {
       return null;
     }
@@ -383,8 +429,7 @@ async function optionalRacePayload(
 export async function fetchJolpicaPayloads(
   year: string,
   fetcher: Fetcher = fetch,
-  waiter: Waiter = (milliseconds) =>
-    new Promise((resolve) => setTimeout(resolve, milliseconds)),
+  waiter: ProviderWaiter = wait,
   onEndpointError?: (url: string, error: unknown) => void,
 ) {
   const base = `https://api.jolpi.ca/ergast/f1/${year}`;
@@ -401,11 +446,16 @@ export async function fetchJolpicaPayloads(
     if (index > 0) await waiter(500);
     try {
       payloads.push(
-        await fetchJson(url, fetcher, "Jolpica", {
-          Accept: "application/json",
-          "User-Agent":
-            "F1AnalyticsDashboard/1.0 (+https://github.com/HenryTea)",
-        }),
+        await withProviderRetries(
+          "Jolpica",
+          () =>
+            fetchJson(url, fetcher, "Jolpica", {
+              Accept: "application/json",
+              "User-Agent":
+                "F1AnalyticsDashboard/1.0 (+https://github.com/HenryTea)",
+            }),
+          waiter,
+        ),
       );
     } catch (error) {
       if (!onEndpointError) throw error;
@@ -420,12 +470,19 @@ export async function fetchJolpicaPayloads(
 export async function fetchF1ApiSeason(
   year: string,
   fetcher: Fetcher = fetch,
+  waiter: ProviderWaiter = wait,
 ): Promise<F1ApiSeasonData> {
   const base = `https://f1api.dev/api/${year}`;
   const warnings: string[] = [];
+  let hasRequested = false;
+  const fetchRequest = async (url: string) => {
+    if (hasRequested) await waiter(1_000);
+    hasRequested = true;
+    return withProviderRetries("f1api.dev", () => fetchJson(url, fetcher), waiter);
+  };
   const optionalEndpoint = async (url: string, label: string) => {
     try {
-      return await fetchJson(url, fetcher);
+      return await fetchRequest(url);
     } catch (error) {
       warnings.push(
         `${label} could not be synced: ${
@@ -435,22 +492,26 @@ export async function fetchF1ApiSeason(
       return null;
     }
   };
-  const [
-    schedulePayload,
-    driversPayload,
-    constructorsPayload,
-    driverStandingsPayload,
-    constructorStandingsPayload,
-  ] = await Promise.all([
-    optionalEndpoint(`${base}?limit=100`, "Season schedule"),
-    optionalEndpoint(`${base}/drivers?limit=100`, "Season drivers"),
-    optionalEndpoint(`${base}/teams?limit=100`, "Season teams"),
-    optionalEndpoint(`${base}/drivers-championship?limit=100`, "Driver standings"),
-    optionalEndpoint(
-      `${base}/constructors-championship?limit=100`,
-      "Constructor standings",
-    ),
-  ]);
+  const schedulePayload = await optionalEndpoint(
+    `${base}?limit=100`,
+    "Season schedule",
+  );
+  const driversPayload = await optionalEndpoint(
+    `${base}/drivers?limit=100`,
+    "Season drivers",
+  );
+  const constructorsPayload = await optionalEndpoint(
+    `${base}/teams?limit=100`,
+    "Season teams",
+  );
+  const driverStandingsPayload = await optionalEndpoint(
+    `${base}/drivers-championship?limit=100`,
+    "Driver standings",
+  );
+  const constructorStandingsPayload = await optionalEndpoint(
+    `${base}/constructors-championship?limit=100`,
+    "Constructor standings",
+  );
 
   if (schedulePayload === null) {
     throw new Error(`f1api.dev could not provide the ${year} season schedule.`);
@@ -473,7 +534,7 @@ export async function fetchF1ApiSeason(
     const raceUrl = `${base}/${encodeURIComponent(race.round)}/race?limit=100`;
     const qualifyingUrl = `${base}/${encodeURIComponent(race.round)}/qualy?limit=100`;
     try {
-      const racePayload = await optionalRacePayload(raceUrl, fetcher);
+      const racePayload = await optionalRacePayload(raceUrl, fetchRequest);
       if (racePayload !== null) {
         results.push(parseRaceResults(parsePayloadRace(racePayload)));
       }
@@ -485,7 +546,10 @@ export async function fetchF1ApiSeason(
       );
     }
     try {
-      const qualifyingPayload = await optionalRacePayload(qualifyingUrl, fetcher);
+      const qualifyingPayload = await optionalRacePayload(
+        qualifyingUrl,
+        fetchRequest,
+      );
       if (qualifyingPayload !== null) {
         const qualifyingRace = parsePayloadRace(qualifyingPayload);
         qualifyingResults.push({

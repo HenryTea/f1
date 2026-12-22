@@ -6,6 +6,8 @@ import { getDbPool } from "@/lib/db";
 import {
   fetchF1ApiSeason,
   fetchJolpicaPayloads,
+  ProviderHttpError,
+  withProviderRetries,
   type F1ApiSeasonData,
 } from "@/lib/f1-provider";
 import { getSeasonRaceStatus } from "@/lib/season-race-status";
@@ -392,29 +394,44 @@ function decimal(value: string | null): number {
 }
 
 async function fetchJson(url: string, source: "Jolpica" | "OpenF1"): Promise<unknown> {
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      cache: "no-store",
-      headers: { accept: "application/json" },
-      signal: AbortSignal.timeout(15_000),
-    });
-  } catch (error) {
-    const message =
-      error instanceof Error && error.name === "TimeoutError"
-        ? "request timed out"
-        : "could not be reached";
-    throw new Error(`${source} ${message}.`, { cause: error });
-  }
+  return withProviderRetries(source, async () => {
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        cache: "no-store",
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error && error.name === "TimeoutError"
+          ? "request timed out"
+          : "could not be reached";
+      throw new ProviderHttpError(`${source} ${message}.`, source, null, {
+        cause: error,
+      });
+    }
 
-  if (!response.ok) {
-    throw new Error(`${source} returned HTTP ${response.status}.`);
-  }
-  try {
-    return await response.json();
-  } catch (error) {
-    throw new Error(`${source} returned invalid JSON.`, { cause: error });
-  }
+    if (!response.ok) {
+      throw new ProviderHttpError(
+        `${source} returned HTTP ${response.status}.`,
+        source,
+        response.status,
+        undefined,
+        response.headers.get("retry-after"),
+      );
+    }
+    try {
+      return await response.json();
+    } catch (error) {
+      throw new ProviderHttpError(
+        `${source} returned invalid JSON.`,
+        source,
+        response.status,
+        { cause: error },
+      );
+    }
+  });
 }
 
 async function fetchOpenF1Sessions(year: string): Promise<OpenF1Session[]> {
