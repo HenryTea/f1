@@ -3,6 +3,8 @@ import { DriversGrid } from "@/components/dashboard/drivers-grid";
 import { getDriverAnalytics } from "@/lib/analytics-data";
 import { resolveSeason, type SeasonSearchParams } from "@/lib/season-page";
 
+export const revalidate = 300;
+
 export default async function DriversPage({
   searchParams,
 }: {

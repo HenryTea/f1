@@ -7,6 +7,7 @@ import {
   Trophy,
 } from "lucide-react";
 import Link from "next/link";
+import { LiveRaceCountdown } from "@/components/dashboard/live-race-countdown";
 import type {
   ConstructorStandingRow,
   DriverStandingRow,
@@ -56,13 +57,6 @@ function formatDate(date: string | null) {
     month: "short",
     timeZone: "UTC",
   }).format(new Date(`${date}T00:00:00Z`));
-}
-
-function getDaysUntil(date: string | null) {
-  if (!date) return null;
-  const raceDay = Date.parse(`${date}T00:00:00Z`);
-  const today = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`);
-  return Math.max(0, Math.ceil((raceDay - today) / 86_400_000));
 }
 
 function StandingsTable({
@@ -186,6 +180,7 @@ export function HomeDashboard({
 }: HomeDashboardProps) {
   const races = schedule.rows;
   const completed = races.filter((race) => Number(race.result_count) > 0);
+  const seasonComplete = races.length > 0 && completed.length === races.length;
   const upcoming =
     races.find(
       (race) =>
@@ -196,7 +191,9 @@ export function HomeDashboard({
   const current = completed.at(-1);
   const driverLeader = drivers.rows[0];
   const constructorLeader = constructors.rows[0];
-  const daysUntil = getDaysUntil(upcoming?.race_date ?? null);
+  const countdownTarget = upcoming?.race_date
+    ? `${upcoming.race_date}T${upcoming.race_time ?? "00:00"}:00Z`
+    : null;
   const completedPercent = races.length
     ? Math.round((completed.length / races.length) * 100)
     : 0;
@@ -226,32 +223,43 @@ export function HomeDashboard({
           <div className="relative flex h-full flex-col justify-between">
             <div className="flex items-center justify-between">
               <p className="text-[9px] font-bold uppercase tracking-[0.18em] text-red-100/60">
-                {upcoming ? `Next race · round ${upcoming.round_number}` : "Next race"}
+                {seasonComplete
+                  ? "Season complete"
+                  : upcoming
+                    ? `Next race · round ${upcoming.round_number}`
+                    : "Next race"}
               </p>
               <CalendarDays className="text-red-100/60" size={16} />
             </div>
             <div className="mt-5">
               <h2 className="text-[19px] font-semibold tracking-tight text-white">
-                {upcoming?.name ?? "No upcoming race"}
+                {seasonComplete
+                  ? "Season Completed / Off-Season"
+                  : upcoming?.name ?? "No upcoming race"}
               </h2>
               <p className="mt-1 flex items-center gap-1.5 text-[11px] text-red-100/65">
                 <MapPin size={12} />
-                {upcoming
+                {upcoming && !seasonComplete
                   ? `${upcoming.circuit_name} · ${upcoming.locality ?? upcoming.country ?? "Circuit"}`
-                  : "Race calendar data unavailable"}
+                  : seasonComplete
+                    ? "All scheduled rounds are complete"
+                    : "Race calendar data unavailable"}
               </p>
             </div>
             <div className="mt-5 flex items-end justify-between">
               <div>
                 <p className="font-mono text-[20px] font-semibold leading-none text-white">
-                  {daysUntil === null ? "—" : daysUntil}
+                  <LiveRaceCountdown
+                    seasonComplete={seasonComplete}
+                    targetDateTime={countdownTarget}
+                  />
                 </p>
                 <p className="mt-1 text-[8px] uppercase tracking-[0.14em] text-red-100/55">
-                  {daysUntil === 1 ? "day to lights out" : "days to lights out"}
+                  {seasonComplete ? "season status" : "days : hrs : min : sec"}
                 </p>
               </div>
               <span className="text-[9px] font-bold uppercase tracking-[0.16em] text-red-100/60">
-                {formatDate(upcoming?.race_date ?? null)}
+                {seasonComplete ? "Off-season" : formatDate(upcoming?.race_date ?? null)}
               </span>
             </div>
           </div>

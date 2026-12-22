@@ -2,10 +2,13 @@ import { DashboardShell } from "@/components/dashboard/dashboard-shell";
 import { HomeDashboard } from "@/components/dashboard/home-dashboard";
 import { resolveSeason, type SeasonSearchParams } from "@/lib/season-page";
 import {
+  getLatestSyncAgeSeconds,
   getConstructorStandingRows,
   getDriverStandingRows,
   getScheduleRows,
 } from "@/lib/season-data";
+
+export const revalidate = 300;
 
 export default async function HomePage({
   searchParams,
@@ -13,10 +16,11 @@ export default async function HomePage({
   searchParams: SeasonSearchParams;
 }) {
   const selectedSeason = await resolveSeason(searchParams);
-  const [schedule, drivers, constructors] = await Promise.all([
+  const [schedule, drivers, constructors, lastSyncedAgeSeconds] = await Promise.all([
     getScheduleRows(selectedSeason),
     getDriverStandingRows(selectedSeason),
     getConstructorStandingRows(selectedSeason),
+    getLatestSyncAgeSeconds(),
   ]);
   const loads = [schedule, drivers, constructors];
   const dataLabel = loads.some((load) => load.status === "unavailable")
@@ -26,7 +30,11 @@ export default async function HomePage({
       : "Awaiting sync";
 
   return (
-    <DashboardShell dataLabel={dataLabel} season={selectedSeason}>
+    <DashboardShell
+      dataLabel={dataLabel}
+      lastSyncedAgeSeconds={lastSyncedAgeSeconds}
+      season={selectedSeason}
+    >
       <HomeDashboard
         constructors={constructors}
         drivers={drivers}

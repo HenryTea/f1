@@ -110,7 +110,7 @@ export function SeasonDataPage<T>({
               No synced data for {season}
             </h2>
             <p className="mt-2 max-w-2xl text-[12px] leading-6 text-zinc-500">
-              {emptyMessage} Configure <code>SYNC_SECRET</code> and TiDB in
+              {emptyMessage} Configure <code>CRON_SECRET</code> and TiDB in
               <code> .env.local</code>, then send a POST request to{" "}
               <code>/api/sync</code> with <code>{`{"season":"${season}"}`}</code>{" "}
               and an <code>Authorization: Bearer …</code> header.

@@ -5,6 +5,8 @@ import {
 import { getResultRows } from "@/lib/season-data";
 import { resolveSeason, type SeasonSearchParams } from "@/lib/season-page";
 
+export const revalidate = 300;
+
 export default async function ResultsPage({
   searchParams,
 }: {

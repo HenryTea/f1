@@ -16,14 +16,15 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
-import { seasonHref } from "@/lib/season.mjs";
+import { getSupportedSeasons, seasonHref } from "@/lib/season.mjs";
 
 type DashboardShellProps = {
   children: ReactNode;
   dataLabel?: string;
+  lastSyncedAgeSeconds?: number | null;
   pageTitle?: string;
   season: string;
 };
@@ -51,11 +52,17 @@ const navigationItems: NavigationItem[] = [
   { label: "Consistency", href: "/consistency", icon: Rows3 },
 ];
 
-const seasons = ["2026", "2025", "2024", "2023"];
+function formatSyncAge(ageSeconds: number) {
+  if (ageSeconds < 60) return "moments ago";
+  if (ageSeconds < 3600) return `${Math.floor(ageSeconds / 60)}m ago`;
+  if (ageSeconds < 86_400) return `${Math.floor(ageSeconds / 3600)}h ago`;
+  return `${Math.floor(ageSeconds / 86_400)}d ago`;
+}
 
 export function DashboardShell({
   children,
   dataLabel = "Preview data",
+  lastSyncedAgeSeconds = null,
   pageTitle = "Home",
   season,
 }: DashboardShellProps) {
@@ -63,6 +70,15 @@ export function DashboardShell({
   const router = useRouter();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [syncAgeOffset, setSyncAgeOffset] = useState(0);
+  const seasons = getSupportedSeasons();
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setSyncAgeOffset((offset) => offset + 60);
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   function changeSeason(nextSeason: string) {
     const params = new URLSearchParams(window.location.search);
@@ -205,6 +221,16 @@ export function DashboardShell({
               <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
               {dataLabel}
             </span>
+            {lastSyncedAgeSeconds !== null &&
+              lastSyncedAgeSeconds !== undefined && (
+                <span
+                  className="hidden text-[10px] text-zinc-600 md:block"
+                  title="Time since the latest successful TiDB sync"
+                >
+                  Last synced:{" "}
+                  {formatSyncAge(lastSyncedAgeSeconds + syncAgeOffset)}
+                </span>
+              )}
             <label className="relative flex h-9 items-center rounded-lg border border-white/[0.09] bg-[#101318] pl-3 pr-8 text-[11px] font-semibold text-zinc-200 focus-within:border-white/20">
               <span className="sr-only">Select season</span>
               <select

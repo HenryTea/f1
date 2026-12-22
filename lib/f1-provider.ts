@@ -19,6 +19,7 @@ export type F1ApiSeasonData = {
   constructorStandings: Standing[];
   drivers: Driver[];
   constructors: Constructor[];
+  warnings: string[];
 };
 
 export class ProviderHttpError extends Error {
@@ -384,6 +385,7 @@ export async function fetchJolpicaPayloads(
   fetcher: Fetcher = fetch,
   waiter: Waiter = (milliseconds) =>
     new Promise((resolve) => setTimeout(resolve, milliseconds)),
+  onEndpointError?: (url: string, error: unknown) => void,
 ) {
   const base = `https://api.jolpi.ca/ergast/f1/${year}`;
   const endpoints = [
@@ -397,13 +399,19 @@ export async function fetchJolpicaPayloads(
 
   for (const [index, url] of endpoints.entries()) {
     if (index > 0) await waiter(500);
-    payloads.push(
-      await fetchJson(url, fetcher, "Jolpica", {
-        Accept: "application/json",
-        "User-Agent":
-          "F1AnalyticsDashboard/1.0 (+https://github.com/HenryTea)",
-      }),
-    );
+    try {
+      payloads.push(
+        await fetchJson(url, fetcher, "Jolpica", {
+          Accept: "application/json",
+          "User-Agent":
+            "F1AnalyticsDashboard/1.0 (+https://github.com/HenryTea)",
+        }),
+      );
+    } catch (error) {
+      if (!onEndpointError) throw error;
+      onEndpointError(url, error);
+      payloads.push(null);
+    }
   }
 
   return payloads;
@@ -414,6 +422,19 @@ export async function fetchF1ApiSeason(
   fetcher: Fetcher = fetch,
 ): Promise<F1ApiSeasonData> {
   const base = `https://f1api.dev/api/${year}`;
+  const warnings: string[] = [];
+  const optionalEndpoint = async (url: string, label: string) => {
+    try {
+      return await fetchJson(url, fetcher);
+    } catch (error) {
+      warnings.push(
+        `${label} could not be synced: ${
+          error instanceof Error ? error.message : "unknown provider error"
+        }`,
+      );
+      return null;
+    }
+  };
   const [
     schedulePayload,
     driversPayload,
@@ -421,13 +442,19 @@ export async function fetchF1ApiSeason(
     driverStandingsPayload,
     constructorStandingsPayload,
   ] = await Promise.all([
-      fetchJson(`${base}?limit=100`, fetcher),
-      fetchJson(`${base}/drivers?limit=100`, fetcher),
-      fetchJson(`${base}/teams?limit=100`, fetcher),
-      fetchJson(`${base}/drivers-championship?limit=100`, fetcher),
-      fetchJson(`${base}/constructors-championship?limit=100`, fetcher),
-    ]);
+    optionalEndpoint(`${base}?limit=100`, "Season schedule"),
+    optionalEndpoint(`${base}/drivers?limit=100`, "Season drivers"),
+    optionalEndpoint(`${base}/teams?limit=100`, "Season teams"),
+    optionalEndpoint(`${base}/drivers-championship?limit=100`, "Driver standings"),
+    optionalEndpoint(
+      `${base}/constructors-championship?limit=100`,
+      "Constructor standings",
+    ),
+  ]);
 
+  if (schedulePayload === null) {
+    throw new Error(`f1api.dev could not provide the ${year} season schedule.`);
+  }
   const scheduleRoot = object(schedulePayload, "season schedule");
   if (!Array.isArray(scheduleRoot.races)) {
     throw new Error("Unexpected season schedule response from f1api.dev.");
@@ -445,29 +472,78 @@ export async function fetchF1ApiSeason(
   for (const race of schedule) {
     const raceUrl = `${base}/${encodeURIComponent(race.round)}/race?limit=100`;
     const qualifyingUrl = `${base}/${encodeURIComponent(race.round)}/qualy?limit=100`;
-    const racePayload = await optionalRacePayload(raceUrl, fetcher);
-    if (racePayload !== null) {
-      results.push(parseRaceResults(parsePayloadRace(racePayload)));
+    try {
+      const racePayload = await optionalRacePayload(raceUrl, fetcher);
+      if (racePayload !== null) {
+        results.push(parseRaceResults(parsePayloadRace(racePayload)));
+      }
+    } catch (error) {
+      warnings.push(
+        `Round ${race.round} results could not be synced: ${
+          error instanceof Error ? error.message : "unknown provider error"
+        }`,
+      );
     }
-    const qualifyingPayload = await optionalRacePayload(qualifyingUrl, fetcher);
-    if (qualifyingPayload !== null) {
-      const qualifyingRace = parsePayloadRace(qualifyingPayload);
-      qualifyingResults.push({
-        round: String(qualifyingRace.round ?? race.round),
-        results: parseQualifyingResults(qualifyingRace),
-      });
+    try {
+      const qualifyingPayload = await optionalRacePayload(qualifyingUrl, fetcher);
+      if (qualifyingPayload !== null) {
+        const qualifyingRace = parsePayloadRace(qualifyingPayload);
+        qualifyingResults.push({
+          round: String(qualifyingRace.round ?? race.round),
+          results: parseQualifyingResults(qualifyingRace),
+        });
+      }
+    } catch (error) {
+      warnings.push(
+        `Round ${race.round} qualifying could not be synced: ${
+          error instanceof Error ? error.message : "unknown provider error"
+        }`,
+      );
     }
   }
+
+  const parseOptional = <T>(
+    payload: unknown | null,
+    label: string,
+    parse: (value: unknown) => T,
+    empty: T,
+  ): T => {
+    if (payload === null) return empty;
+    try {
+      return parse(payload);
+    } catch (error) {
+      warnings.push(
+        `${label} could not be parsed: ${
+          error instanceof Error ? error.message : "invalid provider data"
+        }`,
+      );
+      return empty;
+    }
+  };
 
   return {
     schedule,
     results,
     qualifyingResults,
-    driverStandings: parseDriverStandings(driverStandingsPayload),
-    constructorStandings: parseConstructorStandings(
-      constructorStandingsPayload,
+    driverStandings: parseOptional(
+      driverStandingsPayload,
+      "Driver standings",
+      parseDriverStandings,
+      [],
     ),
-    drivers: parseDrivers(driversPayload),
-    constructors: parseConstructors(constructorsPayload),
+    constructorStandings: parseOptional(
+      constructorStandingsPayload,
+      "Constructor standings",
+      parseConstructorStandings,
+      [],
+    ),
+    drivers: parseOptional(driversPayload, "Season drivers", parseDrivers, []),
+    constructors: parseOptional(
+      constructorsPayload,
+      "Season teams",
+      parseConstructors,
+      [],
+    ),
+    warnings,
   };
 }

@@ -2,6 +2,46 @@ import "server-only";
 
 import type { RowDataPacket } from "mysql2/promise";
 import { getDbPool } from "@/lib/db";
+import { getSupportedSeasons } from "@/lib/season.mjs";
+
+type LatestSeasonRow = RowDataPacket & { season_year: number | null };
+type SyncAgeRow = RowDataPacket & { age_seconds: number | null };
+
+export async function getLatestSeasonWithData(): Promise<string | null> {
+  try {
+    const [rows] = await getDbPool().query<LatestSeasonRow[]>(
+      `SELECT MAX(s.season_year) AS season_year
+       FROM seasons s
+       WHERE s.season_year >= 2023
+         AND EXISTS (SELECT 1 FROM races r WHERE r.season_year = s.season_year)`,
+    );
+    const season = rows[0]?.season_year;
+    return season !== null &&
+      season !== undefined &&
+      getSupportedSeasons().includes(String(season))
+      ? String(season)
+      : null;
+  } catch (error) {
+    console.error("Could not determine the latest synced F1 season.", error);
+    return null;
+  }
+}
+
+export async function getLatestSyncAgeSeconds(): Promise<number | null> {
+  const load = await loadRows<SyncAgeRow>(
+    "latest sync time",
+    `SELECT TIMESTAMPDIFF(SECOND, completed_at, CURRENT_TIMESTAMP) AS age_seconds
+     FROM sync_logs
+     WHERE status = 'success' AND completed_at IS NOT NULL
+     ORDER BY completed_at DESC
+     LIMIT 1`,
+    [],
+  );
+  const age = load.rows[0]?.age_seconds;
+  return typeof age === "number" && Number.isFinite(age)
+    ? Math.max(0, age)
+    : null;
+}
 
 export type ScheduleRow = RowDataPacket & {
   race_id: number;

@@ -680,25 +680,6 @@ async function persistSeason(input: SyncInput): Promise<number> {
   try {
     await connection.beginTransaction();
     await connection.execute(
-      "DELETE FROM qualifying_results WHERE race_id IN (SELECT race_id FROM races WHERE season_year = ?)",
-      [Number(input.year)],
-    );
-    await connection.execute(
-      "DELETE FROM race_results WHERE race_id IN (SELECT race_id FROM races WHERE season_year = ?)",
-      [Number(input.year)],
-    );
-    await connection.execute("DELETE FROM races WHERE season_year = ?", [
-      Number(input.year),
-    ]);
-    await connection.execute(
-      "DELETE FROM driver_standings WHERE season_year = ?",
-      [Number(input.year)],
-    );
-    await connection.execute(
-      "DELETE FROM constructor_standings WHERE season_year = ?",
-      [Number(input.year)],
-    );
-    await connection.execute(
       "INSERT INTO seasons (season_year) VALUES (?) ON DUPLICATE KEY UPDATE season_year = VALUES(season_year)",
       [Number(input.year)],
     );
@@ -893,14 +874,15 @@ export function isValidSyncSecret(provided: string | null, expected: string) {
 
 export async function syncSeason(year: string) {
   const pool = getDbPool();
+  let sourceForLog: SyncInput["dataSource"] = "jolpica";
   const [logResult] = await pool.execute<ResultSetHeader>(
     "INSERT INTO sync_logs (season_year, source, status) VALUES (?, ?, ?)",
-    [Number(year), "pending", "running"],
+    [Number(year), sourceForLog, "running"],
   );
   const syncId = logResult.insertId;
 
   try {
-    let dataSource: SyncInput["dataSource"] = "jolpica";
+    let dataSource: SyncInput["dataSource"] = sourceForLog;
     let schedule: Race[];
     let results: Race[];
     let qualifyingResults: SyncInput["qualifyingResults"];
@@ -908,26 +890,68 @@ export async function syncSeason(year: string) {
     let constructorStandings: Standing[];
     let fallbackDrivers: Driver[] = [];
     let fallbackConstructors: Constructor[] = [];
-    let providerWarning: string | null = null;
+    const providerWarnings: string[] = [];
 
     try {
-      const [
-        schedulePayload,
-        resultsPayload,
-        qualifyingPayload,
-        driverStandingsPayload,
-        constructorStandingsPayload,
-      ] = await fetchJolpicaPayloads(year);
+      const jolpicaPayloads = await fetchJolpicaPayloads(
+        year,
+        fetch,
+        undefined,
+        (url, error) => {
+          providerWarnings.push(
+            `Jolpica endpoint ${url} failed: ${
+              error instanceof Error ? error.message : "unknown provider error"
+            }`,
+          );
+        },
+      );
+      const [schedulePayload, resultsPayload, qualifyingPayload, driverPayload, constructorPayload] =
+        jolpicaPayloads;
       schedule = parseRaceList(schedulePayload, "schedule");
       if (!schedule.length) {
         throw new Error(`Jolpica returned no schedule data for ${year}.`);
       }
-      results = parseRaceList(resultsPayload, "results");
-      qualifyingResults = parseQualifyingList(qualifyingPayload);
-      driverStandings = parseStandings(driverStandingsPayload, "Driver");
-      constructorStandings = parseStandings(
-        constructorStandingsPayload,
-        "Constructor",
+      const parseEndpoint = <T>(
+        payload: unknown,
+        label: string,
+        parse: (value: unknown) => T,
+        empty: T,
+      ): T => {
+        if (payload === null) return empty;
+        try {
+          return parse(payload);
+        } catch (error) {
+          providerWarnings.push(
+            `Jolpica ${label} could not be parsed: ${
+              error instanceof Error ? error.message : "invalid provider data"
+            }`,
+          );
+          return empty;
+        }
+      };
+      results = parseEndpoint(
+        resultsPayload,
+        "race results",
+        (payload) => parseRaceList(payload, "results"),
+        [],
+      );
+      qualifyingResults = parseEndpoint(
+        qualifyingPayload,
+        "qualifying",
+        parseQualifyingList,
+        [],
+      );
+      driverStandings = parseEndpoint(
+        driverPayload,
+        "driver standings",
+        (payload) => parseStandings(payload, "Driver"),
+        [],
+      );
+      constructorStandings = parseEndpoint(
+        constructorPayload,
+        "constructor standings",
+        (payload) => parseStandings(payload, "Constructor"),
+        [],
       );
     } catch (jolpicaError) {
       const jolpicaMessage =
@@ -938,6 +962,7 @@ export async function syncSeason(year: string) {
         `Jolpica season sync failed for ${year}; trying f1api.dev.`,
         jolpicaMessage,
       );
+      sourceForLog = "f1api.dev";
 
       let fallback: F1ApiSeasonData;
       try {
@@ -960,7 +985,10 @@ export async function syncSeason(year: string) {
       constructorStandings = fallback.constructorStandings;
       fallbackDrivers = fallback.drivers;
       fallbackConstructors = fallback.constructors;
-      providerWarning = `Jolpica unavailable (${jolpicaMessage}); synced season data from f1api.dev.`;
+      providerWarnings.push(
+        `Jolpica unavailable (${jolpicaMessage}); synced season data from f1api.dev.`,
+        ...fallback.warnings,
+      );
     }
 
     let openF1Drivers: OpenF1Driver[] = [];
@@ -991,14 +1019,14 @@ export async function syncSeason(year: string) {
       openF1Warning,
     };
     const recordsSynced = await persistSeason(input);
-    const warnings = [providerWarning, openF1Warning].filter(
+    const warnings = [...providerWarnings, openF1Warning].filter(
       (warning): warning is string => warning !== null,
     );
     const message = warnings.length ? warnings.join(" ") : null;
     await pool.execute(
       "UPDATE sync_logs SET source = ?, status = ?, completed_at = CURRENT_TIMESTAMP, records_synced = ?, message = ? WHERE sync_id = ?",
       [
-        `${dataSource}+openf1`,
+        dataSource,
         "success",
         recordsSynced,
         message,
@@ -1025,8 +1053,8 @@ export async function syncSeason(year: string) {
       error instanceof Error ? error.message : "Season synchronization failed.";
     try {
       await pool.execute(
-        "UPDATE sync_logs SET status = ?, completed_at = CURRENT_TIMESTAMP, message = ? WHERE sync_id = ?",
-        ["failed", message, syncId],
+        "UPDATE sync_logs SET source = ?, status = ?, completed_at = CURRENT_TIMESTAMP, message = ? WHERE sync_id = ?",
+        [sourceForLog, "failed", message, syncId],
       );
     } catch (logError) {
       console.error("Could not update F1 synchronization failure log.", logError);

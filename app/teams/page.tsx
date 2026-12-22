@@ -3,6 +3,8 @@ import { TeamsGrid } from "@/components/dashboard/teams-grid";
 import { getTeamAnalytics } from "@/lib/analytics-data";
 import { resolveSeason, type SeasonSearchParams } from "@/lib/season-page";
 
+export const revalidate = 300;
+
 export default async function TeamsPage({
   searchParams,
 }: {
