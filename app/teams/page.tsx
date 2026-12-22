@@ -1,3 +1,5 @@
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 import { AnalyticsPage } from "@/components/dashboard/analytics-page";
 import { TeamsGrid } from "@/components/dashboard/teams-grid";
 import { getDriverAnalytics, getTeamAnalytics } from "@/lib/analytics-data";
@@ -11,10 +13,14 @@ export default async function TeamsPage({
   searchParams: SeasonSearchParams;
 }) {
   const season = await resolveSeason(searchParams);
-  const [data, drivers] = await Promise.all([
+  const [data, drivers, carFiles] = await Promise.all([
     getTeamAnalytics(season),
     getDriverAnalytics(season),
+    readdir(join(process.cwd(), "public", "images", "cars")),
   ]);
+  const carImageIds = carFiles
+    .filter((filename) => filename.endsWith(".png"))
+    .map((filename) => filename.slice(0, -4));
   return (
     <AnalyticsPage
       data={data}
@@ -23,7 +29,7 @@ export default async function TeamsPage({
       subtitle="Constructor profiles, technical details, and championship points."
       title="Teams"
     >
-      <TeamsGrid drivers={drivers.rows} teams={data.rows} />
+      <TeamsGrid carImageIds={carImageIds} drivers={drivers.rows} teams={data.rows} />
     </AnalyticsPage>
   );
 }

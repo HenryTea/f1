@@ -24,10 +24,12 @@ function TeamCard({
   drivers,
   team,
   index,
+  hasCarImage,
 }: {
   drivers: DriverAnalyticsRow[];
   team: TeamAnalyticsRow;
   index: number;
+  hasCarImage: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [carUnavailable, setCarUnavailable] = useState(false);
@@ -79,7 +81,7 @@ function TeamCard({
         </div>
 
         <div className="relative mt-5 flex h-20 items-center justify-center overflow-hidden rounded-lg border border-white/[0.05] bg-black/20">
-          {!carUnavailable ? (
+          {hasCarImage && !carUnavailable ? (
             <img
               alt=""
               className="max-h-full max-w-[88%] object-contain"
@@ -165,9 +167,11 @@ function TeamCard({
 }
 
 export function TeamsGrid({
+  carImageIds,
   drivers,
   teams,
 }: {
+  carImageIds: string[];
   drivers: DriverAnalyticsRow[];
   teams: TeamAnalyticsRow[];
 }) {
@@ -181,7 +185,13 @@ export function TeamsGrid({
   return (
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
       {teams.map((team, index) => (
-        <TeamCard drivers={drivers} index={index} key={team.constructor_id} team={team} />
+        <TeamCard
+          drivers={drivers}
+          hasCarImage={carImageIds.includes(team.constructor_id)}
+          index={index}
+          key={team.constructor_id}
+          team={team}
+        />
       ))}
     </div>
   );
